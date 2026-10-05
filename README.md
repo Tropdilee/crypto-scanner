@@ -1,0 +1,200 @@
+# Crypto scanner (Bitvavo / Binance)
+
+Watches every spot market on an exchange and sends you a Telegram message (and,
+on a desktop, a popup) when a coin rises fast: by default +15% within 60 minutes.
+Runs on your own computer, on a Raspberry Pi or any always-on Linux machine, or
+both, managed from one window.
+
+> **Disclaimer - read this first.** This tool only sends notifications. It does
+> not trade, it is not financial advice, and an alert is not a signal to buy.
+> Measured over weeks of real data, a fast price rise was followed by a further
+> rise about half the time or less; on Bitvavo, more often by a fall. Treat an
+> alert as "something is moving, have a look". Crypto is volatile and you can
+> lose money. You use this software at your own risk; see [LICENSE](LICENSE).
+
+## Install
+
+```bash
+python3 install.py          # Windows: py install.py
+```
+
+The installer asks where the scanner should run:
+
+1. **This computer only** - fine for a desktop; a laptop only scans while it is awake.
+2. **A remote device only** - a Raspberry Pi, or any Debian/Ubuntu machine with systemd
+   that you can reach over SSH. It is installed there as a service that starts at boot.
+3. **Both** - you pick which one runs, so you never get every alert twice.
+
+It sets up a Python environment, stores your Telegram details encrypted, sets up an SSH
+key for the remote device if needed (you type that device's password once), copies the
+files and installs the service. It uses only the Python standard library, so it runs
+before anything else is installed, and it is safe to run again.
+
+Then use the manager window for everything day to day:
+
+```bash
+./run_manager.sh            # Windows: venv\Scripts\python manager_gui.py
+```
+
+To update a remote device after changing the code:
+
+```bash
+python3 install.py --update
+```
+
+It copies the latest files (never its `config.json`, `.env` or database) and offers to
+restart the scanner there.
+
+**Tested on:** Ubuntu 24.04 as "this computer", and a Raspberry Pi 3 running Raspberry
+Pi OS (Debian 13) as the remote device. **Windows and macOS are not tested yet**: the
+code paths exist but have never been run. Reports are welcome.
+
+## Telegram
+
+1. Message `@BotFather` in Telegram, send `/newbot`, and copy the token it gives you.
+2. Send your new bot any message (a bot cannot start a conversation itself).
+3. Store the details, encrypted:
+
+```bash
+./venv/bin/python secrets_store.py set        # token hidden while typing
+./venv/bin/python test_telegram.py            # finds your chat id, sends a test message
+```
+
+The installer and the manager window can do this for you too.
+
+Credentials are stored encrypted in `.env` (`TELEGRAM_BOT_TOKEN_ENC` / `TELEGRAM_CHAT_ID_ENC`)
+with the key in `~/.config/crypto-scanner/secret.key`, outside the project and readable
+only by you. Plain `TELEGRAM_BOT_TOKEN=` lines are still read, but the scanner warns until
+you run `secrets_store.py encrypt`.
+
+What encryption protects against: the scanner must start by itself after a reboot, so the
+key lives on the same machine. It stops the token leaking through copies of the project
+(backups, uploads, a screenshot of the file). It does not stop someone who can already log
+in to that machine as you.
+
+## The manager window
+
+![Settings tab of the manager window](docs/manager-settings.png)
+
+- **Where the scanner runs**: on/off for this computer and for the remote device.
+  Turning one on offers to turn the other off. "On" also means it comes back by itself:
+  at boot on a remote device, at login on a Linux desktop. Without systemd (Windows,
+  macOS) it runs as a background process that does not survive a reboot.
+- **Overview & log**: status, memory, temperature, and the end of the saved log file,
+  refreshed only when that file changes. It reads the file and is not wired into the
+  scanner, so closing the window never affects the scanner.
+- **Settings**: every value from `config.json`, checked by the device itself; values it
+  refuses keep their current value. Changes apply after a restart.
+- **Telegram**: new details are encrypted on the device they are for. For a remote
+  device they travel over SSH on stdin, never on a command line. Only the last 4
+  characters are ever shown.
+
+Remote devices are reached over SSH with your key. The window's connection settings
+(no secrets) live in `~/.config/crypto-scanner-gui/settings.json`. While it is open it
+keeps one SSH connection to the remote device (about 7 MB there).
+
+Prefer the terminal? `./venv/bin/python config_editor.py` edits the same settings.
+
+## How alerts work
+
+Every market streams its price about once a second over one WebSocket connection, so the
+exchange's rate limits are never close. For each market the scanner keeps a rolling
+window (default 60 minutes) and alerts when **all** of these hold:
+
+- the price is at least the threshold (default 15%) above the **lowest** price in the window;
+- the price is also the **highest** in the window (`require_new_high`);
+- the window has filled up (so no alerts for about an hour after a start);
+- that coin has not alerted in the last hour;
+- the coin trades at least `min_quote_volume_24h` (default 100,000 EUR) a day;
+- fewer than 20 alerts went out in the last minute, across all coins.
+
+Why `require_new_high`: crypto pairs regularly print a one-minute wick 20% below the
+market. Measured from that low, any bounce clears the threshold, so without this check
+you get alerts about coins that are falling. A real breakout makes new highs; a bounce
+off a crash low does not.
+
+Each start sends a Telegram message saying whether the **machine rebooted** or only the
+**scanner restarted** (usually after a crash), so an unexpected one tells you something
+happened.
+
+## Choosing the exchange
+
+`exchange` is `bitvavo` (default) or `binance`.
+
+| | Bitvavo | Binance |
+|---|---|---|
+| Default quote asset | EUR | USDC |
+| Markets tracked | ~426 EUR (only 11 USDC) | ~258 USDC |
+| Price feed | `ticker24h`, explicit market list | `!miniTicker@arr`, one combined stream |
+
+Leave `quote_asset` empty to get the exchange's own default. Each exchange writes its
+own log and database (`crypto_alerts_headless_bitvavo.log`, ...).
+
+The defaults (60 minutes / 15%) were measured on Bitvavo, whose euro markets are thin:
+15 minutes / 7% produced over a hundred alerts a day there. If you switch exchange,
+measure again rather than keeping the numbers:
+
+```bash
+./venv/bin/python calibrate_threshold.py                     # exchange from config.json
+./venv/bin/python calibrate_threshold.py --exchange binance --coins 60 --days 21
+```
+
+It replays the scanner's exact rule over real one-minute candles (wicks included) on
+coins sampled across the whole volume range, and estimates alerts per day and what the
+price did afterwards. Fees, spread and slippage are not included.
+
+## Files
+
+```
+install.py               installer: this computer, a remote device, or both (--update)
+manager_gui.py           the manager window (run_manager.sh opens it)
+
+scanner_core.py          all the scanning logic: exchanges, alert rule, database, Telegram
+scanner_headless.py      launcher for a Pi / server, run under systemd
+scanner_desktop.py       launcher with popups and sound, for a desktop or laptop
+desktop_notify.py        popups and sound per operating system
+
+scanner_admin.py         status, settings and on/off, used by the window locally and over SSH
+secrets_store.py         encrypted Telegram credentials
+config_editor.py         settings in the terminal
+calibrate_threshold.py   measure which threshold and window suit an exchange
+test_telegram.py         check your Telegram setup
+install_headless.sh      installs the headless service; install.py runs it on the remote device
+run_scanner.sh           run the desktop scanner in a terminal (start_scanner.bat on Windows)
+tests/test_scanner.py    regression tests
+```
+
+All machines share one `config.json` format; the headless launcher simply ignores the
+popup settings.
+
+## Logs and data
+
+- Logs go to `crypto_alerts_<headless|desktop>_<exchange>.log`, rotated at 5 MB.
+  `log_to_console` also sends them to the console, which on a systemd service means the
+  journal: handy for `journalctl -u crypto-scanner.service -f`, but every line is then
+  written twice, which matters on an SD card.
+- Alerts are always stored in the SQLite database. Price snapshots are off by default
+  (`store_snapshots`): the scanner never reads them back, and at one per minute for 426
+  markets they came to about 90 MB a day. When on, they are saved every 5 minutes and
+  deleted after 14 days.
+
+## Tests
+
+```bash
+./venv/bin/python tests/test_scanner.py
+```
+
+No network or Telegram needed. It runs in a temporary folder, so your real
+`config.json`, database and logs are never touched.
+
+## Uninstall
+
+Turn the scanner off in the manager window on each device (this also stops it starting
+at boot), then delete the project folder and `~/.config/crypto-scanner`. On a remote
+device, also remove the service: `sudo rm /etc/systemd/system/crypto-scanner.service`
+followed by `sudo systemctl daemon-reload`. On a Linux desktop the user service is
+`~/.config/systemd/user/crypto-scanner.service`.
+
+## License
+
+MIT, see [LICENSE](LICENSE). No warranty: see the disclaimer at the top.

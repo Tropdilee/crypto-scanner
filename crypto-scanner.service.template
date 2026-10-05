@@ -1,0 +1,29 @@
+[Unit]
+Description=Crypto Scanner (Bitvavo/Binance)
+After=network-online.target
+Wants=network-online.target
+# Must live in [Unit]: in [Service] systemd ignores it with a warning, and then
+# marks the service 'failed' for good after 5 quick crashes (eg. a config typo).
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=__USER__
+Group=__GROUP__
+WorkingDirectory=__APP_DIR__
+ExecStart=__APP_DIR__/venv/bin/python __APP_DIR__/scanner_headless.py
+Restart=always
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+# Basic hardening: the scanner only needs its own folder.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=__APP_DIR__
+
+[Install]
+WantedBy=multi-user.target

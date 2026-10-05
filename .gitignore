@@ -1,0 +1,27 @@
+# Credentials - never commit
+.env
+.env.*
+!.env.example
+*.key
+*.env.bak
+
+# Machine-local settings and runtime data
+*.pid
+config.json
+config.json.tmp
+config.json.before-*
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.log.*
+
+# Python
+venv/
+__pycache__/
+*.pyc
+
+# Personal: chat transcript with screenshots, and private backup copies
+*.docx
+archive/
+*.tar.gz

@@ -1,0 +1,293 @@
+"""
+Regression tests for the scanner. No network, no Telegram.
+
+    ./venv/bin/python tests/test_scanner.py
+
+Runs in a throwaway temp folder, so your real config.json, database and logs
+are never touched.
+"""
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone, timedelta
+
+PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, PROJECT)
+WORKDIR = tempfile.mkdtemp(prefix="scanner-tests-")
+os.chdir(WORKDIR)
+# Never touch the real key in ~/.config while testing.
+os.environ["CRYPTO_SCANNER_KEY_FILE"] = os.path.join(WORKDIR, "keys", "secret.key")
+
+import scanner_core as C  # noqa: E402
+
+D = C.DEFAULT_CONFIG
+T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+def ok(msg):
+    print(f"PASS {msg}")
+
+
+def make_scanner(cfg, name, sinks=None, label="PI"):
+    base = {"log_to_console": False, "enable_telegram_alert": False,
+            "notify_on_start": False, "store_every_seconds": 86400}
+    base.update(cfg)
+    with open("config.json", "w") as f:
+        json.dump(base, f)
+    C.Scanner.fetch_symbols = lambda self: None
+    return C.Scanner(db_file=f"{name}.db", log_file=f"{name}.log", logger_name=name,
+                     label="Test", sink_factories=sinks or [], default_alert_label=label)
+
+
+class Collect(C.Notifier):
+    name = "collect"
+    got = []
+
+    def __init__(self, config, logger):
+        super().__init__(config, logger)
+        self.batch_seconds = 0.05
+
+    def deliver(self, batch):
+        Collect.got.extend(batch)
+
+
+def tick(sc, symbol, price, seconds):
+    t = T0 + timedelta(seconds=seconds)
+    sc.process_ticker({"symbol": symbol, "price": str(price),
+                       "event_time_ms": int(t.timestamp() * 1000), "quote_volume": "1e9"})
+
+
+def stop(sc):
+    sc.db.stop()
+    for s in sc.sinks:
+        s.stop(timeout=2)
+
+
+def test_defaults():
+    assert (D["window_minutes"], D["alert_threshold_percent"]) == (60, 15.0)
+    assert D["min_alert_interval_seconds"] == 3600 and D["min_quote_volume_24h"] == 100000.0
+    assert D["require_new_high"] and D["notify_on_start"]
+    assert D["exchange"] == "bitvavo" and D["quote_asset"] == ""
+    assert D["store_snapshots"] is False and D["store_every_seconds"] == 300
+    ok("defaults: bitvavo, 60 min / 15%, 1h cooldown, EUR 100k volume, new-high, start notice")
+
+
+def test_config_validation():
+    bad = {"alert_threshold_percent": "x", "window_minutes": 99999, "baseline_mode": "nope",
+           "max_alerts_per_minute": 0, "max_popups_per_batch": 999}
+    c = C.sanitize_config(bad)
+    for k in bad:
+        assert c[k] == D[k], (k, c[k])
+    assert C.sanitize_config({"exchange": "bitvavo"})["quote_asset"] == "EUR"
+    assert C.sanitize_config({"exchange": "binance"})["quote_asset"] == "USDC"
+    assert C.sanitize_config({"exchange": "kraken"})["exchange"] == "bitvavo"
+    assert C.sanitize_config({"alert_label": "-"})["alert_label"] == ""
+    assert C.sanitize_config({"alert_label": " pi "})["alert_label"] == "PI"
+    ok("config validation rejects junk; exchange and label normalised")
+
+
+def test_adapters():
+    bv, bn = C.BitvavoAdapter(), C.BinanceAdapter()
+    want = [{"symbol": "BTC-EUR", "price": "1.5", "event_time_ms": 123, "quote_volume": "9"}]
+    assert bv.parse_ticks({"event": "ticker24h", "data": [
+        {"market": "BTC-EUR", "last": "1.5", "timestamp": 123, "volumeQuote": "9"}]}) == want
+    assert bv.parse_ticks({"event": "subscribed"}) == []
+    assert bn.parse_ticks([{"s": "BTCUSDC", "c": "1.5", "E": 123, "q": "9"}]) == [
+        {"symbol": "BTCUSDC", "price": "1.5", "event_time_ms": 123, "quote_volume": "9"}]
+    assert bv.subscribe_payload({"B-EUR", "A-EUR"})["channels"][0]["markets"] == ["A-EUR", "B-EUR"]
+    assert bn.subscribe_payload({"X"}) is None
+    ok("both exchange adapters normalise ticks and markets to one shape")
+
+
+def test_alert_rule():
+    Collect.got = []
+    sc = make_scanner({"exchange": "bitvavo", "window_minutes": 5, "alert_threshold_percent": 5.0,
+                       "min_alert_interval_seconds": 0, "min_quote_volume_24h": 0},
+                      "rule", sinks=[Collect])
+    sc.tracked_symbols = {"AAA-EUR"}
+
+    for i in range(0, 400, 10):
+        tick(sc, "AAA-EUR", 1.5, i)
+    tick(sc, "AAA-EUR", 1.40, 410)
+    tick(sc, "AAA-EUR", 1.484, 420)
+    time.sleep(0.3)
+    assert Collect.got == [], Collect.got
+    ok("require_new_high blocks a bounce off a crash low")
+
+    sc.price_history.pop("AAA-EUR")
+    sc.last_alert_ts.clear()
+    for i in range(0, 400, 10):
+        tick(sc, "AAA-EUR", 1.5, i)
+    tick(sc, "AAA-EUR", 1.50, 410)
+    tick(sc, "AAA-EUR", 1.59, 420)
+    time.sleep(0.3)
+    assert len(Collect.got) == 1, Collect.got
+    assert Collect.got[0]["title"] == "[PI] AAA-EUR  +6.00%"
+    assert Collect.got[0]["text"].startswith("[PI] Bitvavo alert")
+    ok("a real breakout alerts, tagged [PI] and named Bitvavo")
+    stop(sc)
+
+
+def test_startup_notice():
+    Collect.got = []
+    sc = make_scanner({"exchange": "bitvavo"}, "notice", sinks=[Collect])
+    sc.tracked_symbols = {"A-EUR", "B-EUR"}
+    sc._system_uptime_seconds = staticmethod(lambda: 47)
+    sc.send_startup_notice()
+    time.sleep(0.3)
+    assert "system rebooted (47s ago)" in Collect.got[0]["text"], Collect.got
+    assert "Exchange: bitvavo" in Collect.got[0]["text"]
+    Collect.got = []
+    sc._system_uptime_seconds = staticmethod(lambda: 3 * 86400)
+    sc.send_startup_notice()
+    time.sleep(0.3)
+    assert "service restarted (system up 3d 0h)" in Collect.got[0]["text"]
+    ok("startup notice tells a reboot apart from a crash/restart")
+    stop(sc)
+
+
+def test_bucketed_history():
+    sc = make_scanner({"exchange": "bitvavo", "window_minutes": 1, "alert_threshold_percent": 5.0,
+                       "min_alert_interval_seconds": 0}, "buckets")
+    sc.tracked_symbols = {"X-EUR"}
+    sc.emit_alert = lambda *a, **k: None
+    for sec in range(600):
+        tick(sc, "X-EUR", 1.0, sec)
+    n = len(sc.price_history["X-EUR"])
+    assert n <= 7, n
+    ok(f"price history is bounded: {n} buckets for a 1-minute window after 600 ticks")
+
+    sc.price_history.clear()
+    for sec in range(70):
+        tick(sc, "X-EUR", 0.90 if sec == 35 else 1.00, sec)
+    assert min(b[1] for b in sc.price_history["X-EUR"]) == 0.90
+    ok("a one-tick wick inside a bucket is kept as the window low")
+
+    sc.price_history.clear()
+    tick(sc, "X-EUR", 1.0, 100)
+    tick(sc, "X-EUR", 2.0, 95)          # arrives late
+    assert [b[0] for b in sc.price_history["X-EUR"]] == sorted(b[0] for b in sc.price_history["X-EUR"])
+    ok("a late tick keeps the history in time order")
+    stop(sc)
+
+
+def test_shutdown_flush():
+    sc = make_scanner({}, "flush")
+    for i in range(300):
+        sc.db.put({"action": "snapshot", "symbol": "ZZZ",
+                   "event_time": (T0 + timedelta(seconds=i)).isoformat(), "price": float(i)})
+    sc.db.stop()
+    conn = sqlite3.connect("flush.db")
+    assert conn.execute("select count(*) from price_snapshots where symbol='ZZZ'").fetchone()[0] == 300
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    conn.close()
+    for s in sc.sinks:
+        s.stop(timeout=2)
+    ok("shutdown flushes the write queue; WAL active")
+
+
+def test_editor():
+    import config_editor as E
+    assert E.CHOICES["exchange"] == ("binance", "bitvavo")
+    keys = [f[0] for f in E.FIELDS]
+    assert "store_snapshots" in keys and "exchange" in keys and len(keys) == len(set(keys))
+    assert all(k in D for k in keys), [k for k in keys if k not in D]
+    ok("editor offers both exchanges and only real settings")
+
+
+def test_secrets_store():
+    import secrets_store as S
+    # Assembled at runtime so no token-shaped literal sits in the repository,
+    # where secret scanners would flag it.
+    tok, chat = "123456789" + ":" + "FAKE" * 8 + "4321", "5550001234"
+    S.write_env({"TELEGRAM_BOT_TOKEN": tok, "TELEGRAM_CHAT_ID": chat}, "s.env")
+    assert S.describe("s.env")["plain"] and not S.describe("s.env")["encrypted"]
+    assert S.encrypt_existing("s.env") is True
+    raw = open("s.env").read()
+    assert tok not in raw and chat not in raw and "_ENC=" in raw
+    assert S.load_credentials("s.env") == (tok, chat)
+    assert oct(os.stat("s.env").st_mode & 0o777) == "0o600"
+    assert oct(os.stat(S.key_file()).st_mode & 0o777) == "0o600"
+    d = S.describe("s.env")
+    assert d["encrypted"] and d["token_last4"] == "4321" and d["chat_last4"] == "1234"
+    assert tok not in json.dumps(d) and S.mask(tok).endswith("4321") and tok[:-4] not in S.mask(tok)
+    ok("credentials: encrypted at rest, decrypt back, files private, only last 4 exposed")
+
+    try:
+        S.save_credentials("nope", "abc", "s.env")
+        raise AssertionError("invalid input was accepted")
+    except ValueError:
+        pass
+    assert S.load_credentials("s.env") == (tok, chat)
+    ok("credentials: invalid input rejected and leaves the saved copy intact")
+
+    from cryptography.fernet import Fernet
+    good = open(S.key_file(), "rb").read()
+    open(S.key_file(), "wb").write(Fernet.generate_key())
+    try:
+        S.load_credentials("s.env")
+        raise AssertionError("wrong key accepted")
+    except RuntimeError as e:
+        assert "does not match" in str(e)
+    open(S.key_file(), "wb").write(good)
+    ok("credentials: a wrong key gives a clear error, not a blank one")
+
+
+def _admin(args, payload=None, folder=None):
+    import subprocess
+    folder = folder or WORKDIR
+    r = subprocess.run([sys.executable, os.path.join(folder, "scanner_admin.py")] + args,
+                       input=json.dumps(payload) if payload is not None else None,
+                       capture_output=True, text=True, cwd=folder)
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def _admin_copy(name):
+    folder = os.path.join(WORKDIR, name)
+    os.makedirs(folder, exist_ok=True)
+    for f in ("scanner_core.py", "secrets_store.py", "scanner_admin.py", "config_editor.py"):
+        shutil.copy(os.path.join(PROJECT, f), folder)
+    return folder
+
+
+def test_admin_settings():
+    folder = _admin_copy("admin-settings")
+    with open(os.path.join(folder, "config.json"), "w") as f:
+        json.dump({"window_minutes": 30}, f)
+    r = _admin(["--role", "desktop", "set-config"],
+               {"changes": {"window_minutes": 99999, "exchange": "kraken", "alert_threshold_percent": 12}},
+               folder)
+    assert r["config"]["window_minutes"] == 30, r            # current value kept, not the default
+    assert r["config"]["exchange"] == "bitvavo" and r["config"]["alert_threshold_percent"] == 12.0
+    assert set(r["rejected"]) == {"window_minutes", "exchange"} and "kept 30" in r["rejected"]["window_minutes"]
+    g = _admin(["get-config"], folder=folder)
+    assert g["ok"] and len(g["fields"]) >= 25 and "exchange" in g["choices"]
+    ok("settings: refused values keep their current value; the window gets the full form")
+
+
+def test_admin_unit_ownership():
+    import scanner_admin
+    folder = _admin_copy("admin-unit")
+    unit = os.path.join(WORKDIR, "u.service")
+    with open(unit, "w") as f:
+        f.write(f"[Service]\nWorkingDirectory={folder}\n")
+    scanner_admin.HERE = folder
+    assert scanner_admin._unit_is_ours(unit)
+    scanner_admin.HERE = os.path.join(WORKDIR, "somewhere-else")
+    assert not scanner_admin._unit_is_ours(unit)
+    ok("a service only counts if it runs this folder, never another install's")
+
+
+if __name__ == "__main__":
+    try:
+        for name, fn in list(globals().items()):
+            if name.startswith("test_") and callable(fn):
+                fn()
+        print("\nALL TESTS PASSED")
+    finally:
+        os.chdir(PROJECT)
+        shutil.rmtree(WORKDIR, ignore_errors=True)
