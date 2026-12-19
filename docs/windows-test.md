@@ -150,6 +150,16 @@ Move-Item -Force config.before-test.json config.json
    venv\Scripts\python -c "import secrets_store as s; d=s.describe(); print('encrypted:', d['encrypted'], 'plain:', d['plain'])"
    ```
 
+5. **Person:** with the scanner on, send the bot these one by one. Each gets an answer
+   within a few seconds:
+   - `/status`: says it is running and that prices are coming in
+   - `/off 1`: alerts are off; about a minute later it says by itself that they are on again
+   - `/off` and then `/on`
+   - `/set 12` and then `/set 15`
+
+   No answer? Look for `Telegram commands:` in the log. "Another program is listening" means
+   a second scanner or another app uses the same bot.
+
 ## 7. Starting at login
 
 Leave the scanner **on**. Save the results so far first (see Report): the restart ends

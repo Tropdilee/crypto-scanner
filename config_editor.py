@@ -36,6 +36,7 @@ FIELDS = [
     ("snapshot_retention_days", "Keep snapshots for X days (0 = never prune)", "int"),
     ("notify_on_start", "Send a message when the scanner starts? yes/no", "bool"),
     ("enable_telegram_alert", "Telegram alerts on? yes/no", "bool"),
+    ("telegram_commands", "Listen to /status, /on, /off and /set in Telegram? yes/no", "bool"),
     ("enable_popup", "Desktop popups on? (desktop version only) yes/no", "bool"),
     ("enable_sound", "Sound on alert? (desktop version only) yes/no", "bool"),
     ("popup_test_on_start", "Test popup at startup? yes/no", "bool"),

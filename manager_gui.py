@@ -397,6 +397,8 @@ class App:
             boot = {"system": "starts at boot", "user": "starts at login"}.get(
                 s["scope"], "starts at login" if s.get("enabled") else "won't restart by itself")
             text, colour = f"● on  ({boot})", GREEN
+            if s.get("paused"):
+                text, colour = "● on, alerts paused with /off in Telegram", ORANGE
         else:
             text, colour = "○ off", GREY
         if s.get("instances", 0) > 1:

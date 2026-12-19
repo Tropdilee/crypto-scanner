@@ -260,11 +260,25 @@ def _host():
 
 # ------------------------------------------------------------- commands
 
+def _log_file(cfg):
+    return f"crypto_alerts_{ROLE}_{cfg['exchange']}.log"
+
+
+def _paused(log_file):
+    """Were alerts paused with /off in Telegram?"""
+    import scanner_core
+    try:
+        with open(scanner_core.pause_file(log_file)) as f:
+            return float(f.read()) > time.time()
+    except (OSError, ValueError):
+        return False
+
+
 def cmd_status():
     import scanner_core
     cfg = scanner_core.load_config()
-    log = f"crypto_alerts_{ROLE}_{cfg['exchange']}.log"
-    return {"ok": True, "service": _service(), "host": _host(),
+    log = _log_file(cfg)
+    return {"ok": True, "service": {**_service(), "paused": _paused(log)}, "host": _host(),
             "config": {k: cfg[k] for k in ("exchange", "quote_asset", "window_minutes",
                                            "alert_threshold_percent", "min_alert_interval_seconds",
                                            "min_quote_volume_24h", "alert_label")},
@@ -315,12 +329,7 @@ def cmd_set_config():
         new = trial
     changed = sorted(k for k in new if new[k] != current.get(k))
     if changed:
-        tmp = scanner_core.CONFIG_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(new, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, scanner_core.CONFIG_FILE)
+        scanner_core.save_config(new)
     msg = (f"Saved {len(changed)} change(s)." if changed else "Nothing changed.")
     if rejected:
         msg += f" Refused {len(rejected)}: " + "; ".join(f"{k}: {v}" for k, v in rejected.items())
@@ -385,6 +394,10 @@ def _result(ok, message):
 
 def _do(action):
     """start / stop / restart / on / off, whatever the scope."""
+    if action == "on":
+        # Turning the scanner on means you want alerts, so a forgotten /off ends here.
+        import scanner_core
+        _remove(scanner_core.pause_file(_log_file(scanner_core.load_config())))
     scope = _scope()
     at_login, login_problem = False, "no systemd here"
     if scope == "user-installable" and action in ("on", "start", "restart"):
@@ -443,7 +456,8 @@ def main(argv=None):
     try:
         result = COMMANDS[args[0]]()
     except Exception as e:
-        result = {"ok": False, "message": str(e) or type(e).__name__}
+        from telegram_commands import hide_token
+        result = {"ok": False, "message": hide_token(e) or type(e).__name__}
     print(json.dumps(result))
     return 0 if result.get("ok") else 1
 

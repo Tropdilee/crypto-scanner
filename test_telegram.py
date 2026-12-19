@@ -23,6 +23,7 @@ except ImportError:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from secrets_store import load_credentials
+    from telegram_commands import hide_token
     TOKEN, CHAT_ID = (v.strip() for v in load_credentials())
 except Exception as e:
     print(f"Could not read the Telegram credentials: {e}")
@@ -50,7 +51,7 @@ def main():
     try:
         r = requests.get(f"{API}/getMe", timeout=15)
     except requests.RequestException as e:
-        fail(f"cannot reach Telegram: {e}", "Check your internet connection.")
+        fail(f"cannot reach Telegram: {hide_token(e)}", "Check your internet connection.")
 
     if r.status_code == 401:
         fail("Telegram rejects the token (401 Unauthorized)",

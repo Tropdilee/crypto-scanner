@@ -8,6 +8,7 @@
 # Machine-local settings and runtime data
 *.pid
 *.stop
+*.paused
 config.json
 config.json.tmp
 config.json.before-*

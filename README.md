@@ -75,6 +75,23 @@ key lives on the same machine. It stops the token leaking through copies of the 
 (backups, uploads, a screenshot of the file). It does not stop someone who can already log
 in to that machine as you.
 
+### Commands
+
+Send these to your bot while the scanner runs:
+
+| Command | What it does |
+|---|---|
+| `/status` | Is it working, with which settings, and how many alerts in the last 24 hours |
+| `/off` | Pause alerts. `/off 10` pauses them for 10 minutes |
+| `/on` | Alerts on again, without waiting for the window to fill |
+| `/set 15` | Alert at a rise of 15%. Saved, and used at once |
+
+- `/off` pauses the alerts; the scanner keeps running, because otherwise it could not hear
+  `/on`. A pause survives a restart. Turning the scanner on in the manager window ends it.
+- Only the chat you configured is obeyed. If that is a group, every member can use them.
+- Telegram allows **one listener per bot**. If another program or a second scanner listens on
+  the same bot, give each its own, or set `telegram_commands` to off in one of them.
+
 ## The manager window
 
 ![Settings tab of the manager window](docs/manager-settings.png)
@@ -159,6 +176,7 @@ scanner_core.py          all the scanning logic: exchanges, alert rule, database
 scanner_headless.py      launcher for a Pi / server, run under systemd
 scanner_desktop.py       launcher with popups and sound, for a desktop or laptop
 desktop_notify.py        popups and sound per operating system
+telegram_commands.py     /status, /on, /off and /set from Telegram
 platform_support.py      processes, start at login and uptime per operating system
 
 scanner_admin.py         status, settings and on/off, used by the window locally and over SSH

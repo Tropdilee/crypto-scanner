@@ -26,6 +26,7 @@ import requests
 from websocket import WebSocketApp
 
 from platform_support import IS_MAC, IS_WINDOWS, PY_HINT, uptime_seconds
+from telegram_commands import CommandListener, hide_token
 
 try:
     from dotenv import load_dotenv
@@ -114,6 +115,9 @@ DEFAULT_CONFIG = {
     # crashed and systemd restarted it.
     "notify_on_start": True,
     "enable_telegram_alert": True,
+    # Listen for /status, /on, /off and /set in the same chat. Only one program
+    # per bot can listen, see telegram_commands.py.
+    "telegram_commands": True,
     "telegram_timeout_seconds": 10,
     "telegram_max_retries": 3,
     "telegram_batch_seconds": 3.0,
@@ -353,6 +357,21 @@ def load_config(logger=None, config_file=CONFIG_FILE):
             logger.error(f"{config_file} unusable ({e}); using default settings")
         return DEFAULT_CONFIG.copy()
     return sanitize_config(raw, logger)
+
+
+def save_config(config, config_file=CONFIG_FILE):
+    """Atomic, so a crash halfway never leaves a broken config.json."""
+    tmp = config_file + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, config_file)
+
+
+def pause_file(log_file):
+    """Remembers /off across a restart; sits next to the log it belongs to."""
+    return os.path.splitext(log_file)[0] + ".paused"
 
 
 def setup_logger(config, log_file, name="Scanner"):
@@ -633,11 +652,11 @@ class TelegramNotifier(Notifier):
             except requests.RequestException as e:
                 self.last_send = time.monotonic()
                 if attempt < self.config["telegram_max_retries"]:
-                    self.logger.warning(f"Telegram attempt {attempt} failed ({e}); retrying")
+                    self.logger.warning(f"Telegram attempt {attempt} failed ({hide_token(e)}); retrying")
                     if self.stop_event.wait(2 * attempt):
                         return
                 else:
-                    self.logger.error(f"Telegram finally failed after {attempt} attempts: {e}")
+                    self.logger.error(f"Telegram finally failed after {attempt} attempts: {hide_token(e)}")
 
 
 # --------------------------------------------------------------------------
@@ -685,6 +704,10 @@ class Scanner:
         self.stop_event = threading.Event()
         self.ws = None
         self.ws_deadline = None
+        self.started = self.last_tick = time.monotonic()
+        self.pause_file = pause_file(log_file)
+        # None = alerts on, infinity = off until /on, else the time they resume.
+        self.paused_until = self._read_pause()
 
         # config.json wins, so one machine can be renamed without touching code.
         self.alert_label = (self.config["alert_label"] or default_alert_label).strip().upper()
@@ -840,6 +863,7 @@ class Scanner:
 
     def process_ticker(self, tick):
         """`tick` is already normalised by the exchange adapter."""
+        self.last_tick = time.monotonic()
         symbol = tick.get("symbol")
         with self.symbols_lock:
             if symbol not in self.tracked_symbols:
@@ -913,6 +937,8 @@ class Scanner:
         change_percent = ((current_price - baseline_price) / baseline_price) * 100
         if change_percent < self.config["alert_threshold_percent"]:
             return
+        if self.is_paused():
+            return
 
         # A bounce off a crash low can clear the threshold while the coin is still
         # far below where it started. Requiring a new high rules that out.
@@ -980,6 +1006,96 @@ class Scanner:
         })
         self.last_alert_ts[symbol] = event_time
 
+    # ---------- Telegram commands ----------
+
+    def _read_pause(self):
+        try:
+            with open(self.pause_file) as f:
+                until = float(f.read())
+        except (OSError, ValueError):
+            return None
+        return until if until > time.time() else None
+
+    def pause(self, minutes=None):
+        self.paused_until = float("inf") if minutes is None else time.time() + minutes * 60
+        try:
+            with open(self.pause_file, "w") as f:
+                f.write(str(self.paused_until))
+        except OSError as e:
+            self.logger.warning(f"The pause will not survive a restart: {e}")
+
+    def resume(self):
+        self.paused_until = None
+        try:
+            os.remove(self.pause_file)
+        except OSError:
+            pass
+
+    def pause_left(self):
+        """Seconds until alerts resume by themselves; None when they are on or off for good."""
+        until = self.paused_until
+        return None if until in (None, float("inf")) else max(0.0, until - time.time())
+
+    def is_paused(self):
+        until = self.paused_until
+        return until is not None and time.time() < until
+
+    def pause_expired(self):
+        """True once, when a timed pause has just ended."""
+        if self.paused_until is None or self.is_paused():
+            return False
+        self.resume()
+        return True
+
+    def pause_text(self):
+        left = self.pause_left()
+        if not self.is_paused():
+            return "Alerts are on."
+        if left is None:
+            return "Alerts are off."
+        until = datetime.now() + timedelta(seconds=left)
+        return f"Alerts are off until {until:%H:%M}" + (f" on {until:%d %b}." if left > 43200 else ".")
+
+    def set_threshold(self, percent):
+        """Used at once and saved for the next start. -> what is wrong, or ''"""
+        low, high = CONFIG_BOUNDS["alert_threshold_percent"]
+        if not low <= percent <= high:
+            return f"it must be between {low:g} and {high:g}"
+        try:
+            # From the file, so settings saved in the manager window are kept.
+            save_config({**load_config(self.logger, self.config_file),
+                         "alert_threshold_percent": percent}, self.config_file)
+        except OSError as e:
+            return f"config.json could not be saved ({e})"
+        self.config["alert_threshold_percent"] = percent
+        return ""
+
+    def status_text(self):
+        config, running = self.config, time.monotonic() - self.started
+        with self.symbols_lock:
+            markets = len(self.tracked_symbols)
+        silent = time.monotonic() - self.last_tick
+        lines = [f"Scanner running for {self._format_duration(running)} on {socket.gethostname()}",
+                 self.pause_text(),
+                 f"Alert: +{config['alert_threshold_percent']:g}% within {config['window_minutes']} min",
+                 f"Markets: {markets} {config['quote_asset']} on {self.exchange.name.capitalize()}"]
+        lines.append("Prices: coming in" if silent < 60 else
+                     f"Prices: NONE for {self._format_duration(silent)}, check the connection")
+        fill = config["window_minutes"] * 60 * 0.9 - running
+        if config["require_full_window"] and fill > 0:
+            lines.append(f"Warming up: no alerts for another {self._format_duration(fill)}")
+        try:
+            conn = sqlite3.connect(self.db_file, timeout=5)
+            try:
+                since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+                count = conn.execute("SELECT COUNT(*) FROM alerts WHERE event_time > ?", (since,)).fetchone()[0]
+            finally:
+                conn.close()
+            lines.append(f"Alerts in the last 24 hours: {count}")
+        except sqlite3.Error as e:
+            self.logger.warning(f"Counting alerts failed: {e}")
+        return "\n".join(lines)
+
     # ---------- startup notice ----------
 
     @staticmethod
@@ -1030,6 +1146,7 @@ class Scanner:
             f"Tracking: {pairs} {self.config['quote_asset']} markets\n"
             f"Alert: +{self.config['alert_threshold_percent']}% within "
             f"{self.config['window_minutes']} min\n"
+            + (f"{self.pause_text()} Send /on to turn them on.\n" if self.is_paused() else "") +
             f"Time: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')} UTC"
         )
         self.logger.info(text.replace("\n", " | "))
@@ -1135,6 +1252,9 @@ class Scanner:
         except ValueError:
             # run() was not called from the main thread; the caller handles stopping.
             pass
+
+        if self.config["telegram_commands"] and self.sinks[0].enabled:
+            CommandListener(self, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID).start()
 
         while not self.stop_event.is_set():
             try:

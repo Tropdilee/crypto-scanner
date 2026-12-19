@@ -222,6 +222,103 @@ def test_stop_while_reading():
     ok("a stop signal in the middle of a message stops cleanly instead of hanging")
 
 
+class FakeTelegram:
+    """Stands in for the network: hands out prepared answers and records replies."""
+
+    def __init__(self):
+        self.answers, self.sent, self.asked = [], [], []
+
+    def get(self, url, params=None, timeout=None):
+        self.asked.append(params)
+        return self.answers.pop(0)
+
+    def post(self, url, json=None, timeout=None):
+        self.sent.append(json)
+        return Answer(200)
+
+
+class Answer:
+    def __init__(self, status, updates=()):
+        self.status_code, self.updates = status, list(updates)
+
+    def json(self):
+        return {"ok": True, "result": self.updates}
+
+
+def test_telegram_commands():
+    from telegram_commands import CommandListener, hide_token
+    Collect.got = []
+    sc = make_scanner({"window_minutes": 5, "min_alert_interval_seconds": 0, "min_quote_volume_24h": 0,
+                       "max_alerts_per_minute": 7}, "commands", sinks=[Collect])
+    sc.tracked_symbols = {"AAA-EUR"}
+    net = FakeTelegram()
+    bot = CommandListener(sc, "1:x", "555")
+    bot.session = net
+
+    def say(text, chat=555, age=0):
+        net.sent.clear()
+        net.answers.append(Answer(200, [{"update_id": 9, "message": {
+            "chat": {"id": chat}, "text": text, "date": time.time() - age}}]))
+        assert bot.poll() == 0
+        return net.sent[0]["text"] if net.sent else None
+
+    def breakout():
+        Collect.got = []
+        sc.price_history.clear()
+        sc.last_alert_ts.clear()
+        for i in range(0, 400, 10):
+            tick(sc, "AAA-EUR", 1.0, i)
+        tick(sc, "AAA-EUR", 1.2, 410)
+        time.sleep(0.2)
+        return len(Collect.got)
+
+    assert say("/off", chat=666) is None and not sc.is_paused()
+    assert say("/off", age=4000) is None and not sc.is_paused()
+    assert say("hello") is None
+    assert bot.offset == 10, "a handled message must not come back"
+    ok("commands: strangers, old messages and ordinary text are ignored")
+
+    assert breakout() == 1
+    assert "off" in say("/off") and breakout() == 0
+    again = C.Scanner(db_file="commands.db", log_file="commands.log", logger_name="commands", label="Test")
+    assert again.is_paused(), "a restart must not undo /off"
+    stop(again)
+    assert "Alerts are off" in say("/status")
+    assert say("/on@MyBot") == "[PI] Alerts are on." and breakout() == 1
+    assert say("/on") == "[PI] Alerts were already on."
+    ok("commands: /off stops alerts, survives a restart, /on brings them back at once")
+
+    assert "until" in say("/OFF 10") and 590 < sc.pause_left() <= 600 and not sc.pause_expired()
+    sc.paused_until = time.time() - 1
+    assert breakout() == 1, "alerts must resume by themselves"
+    assert sc.pause_expired() and not sc.pause_expired() and not os.path.exists(sc.pause_file)
+    for bad in ("/off 0", "/off -5", "/off nan", "/off soon", "/off 99999999"):
+        assert "Not changed" in say(bad) and not sc.is_paused(), bad
+    ok("commands: /off 10 ends by itself; nonsense times are refused")
+
+    assert "+25%" in say("/set 25") and breakout() == 0
+    saved = C.load_config()
+    assert saved["alert_threshold_percent"] == 25.0 and saved["max_alerts_per_minute"] == 7
+    assert "+7.5%" in say("/set 7,5%") and breakout() == 1
+    for bad in ("/set 0", "/set 500", "/set nan", "/set", "/set abc", "/set 1 2"):
+        say(bad)
+        assert sc.config["alert_threshold_percent"] == 7.5, bad
+    ok("commands: /set works at once, is saved, and refuses nonsense")
+
+    status = say("/status")
+    assert "+7.5% within 5 min" in status and "Markets: 1 EUR on Bitvavo" in status and "24 hours:" in status
+    assert "/set 15" in say("/help")
+    net.answers += [Answer(409), Answer(409), Answer(500), Answer(401)]
+    assert [bot.poll() for _ in range(4)] == [300, 300, 30, None]
+    assert open("commands.log", encoding="utf-8").read().count("another program is listening") == 1
+    ok("commands: /status and /help; a shared bot or bad token is handled calmly")
+
+    secret = "123456789" + ":" + "FAKE" * 8
+    assert "FAKE" not in hide_token(f"Max retries exceeded with url: /bot{secret}/getUpdates")
+    ok("the bot token is kept out of error messages")
+    stop(sc)
+
+
 def test_editor():
     import config_editor as E
     assert E.CHOICES["exchange"] == ("binance", "bitvavo")
@@ -282,7 +379,7 @@ def _admin(args, payload=None, folder=None):
 def _admin_copy(name):
     folder = os.path.join(WORKDIR, name)
     os.makedirs(folder, exist_ok=True)
-    for f in ("scanner_core.py", "platform_support.py", "secrets_store.py", "scanner_admin.py", "config_editor.py"):
+    for f in ("scanner_core.py", "platform_support.py", "telegram_commands.py", "secrets_store.py", "scanner_admin.py", "config_editor.py"):
         shutil.copy(os.path.join(PROJECT, f), folder)
     return folder
 
