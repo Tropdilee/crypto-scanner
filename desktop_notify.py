@@ -16,10 +16,10 @@ IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 IS_LINUX = not IS_WINDOWS and not IS_MAC
 
-# On Linux notify-send is more reliable than plyer: plyer needs python-dbus and
-# complains loudly when it is missing, so we do not even import it there.
+# Only Windows needs plyer. Linux uses notify-send and macOS osascript, both part of
+# the system; plyer would need extra packages there.
 _plyer_notification = None
-if not IS_LINUX:
+if IS_WINDOWS:
     try:
         from plyer import notification as _plyer_notification
     except Exception:
@@ -38,6 +38,10 @@ _OGG_SOUNDS = (
     "/usr/share/sounds/freedesktop/stereo/complete.oga",
     "/usr/share/sounds/freedesktop/stereo/bell.oga",
 )
+# The texts are passed as arguments, so quotes in them cannot break the script.
+MAC_POPUP = ("on run argv\n"
+             "display notification (item 2 of argv) with title (item 1 of argv)\n"
+             "end run")
 _WAV_SOUNDS = (
     "/usr/share/sounds/alsa/Front_Center.wav",
     "/usr/share/sounds/sound-icons/prompt.wav",
@@ -100,12 +104,14 @@ class DesktopNotifier(Notifier):
                                timeout=10, check=False)
                 return
             if IS_MAC:
-                subprocess.run(["osascript", "-e",
-                                f"display notification {body!r} with title {title!r}"],
-                               timeout=10, check=False)
+                r = subprocess.run(["osascript", "-e", MAC_POPUP, title, body],
+                                   capture_output=True, text=True, timeout=10, check=False)
+                if r.returncode != 0:
+                    self.logger.warning(f"Popup failed: {r.stderr.strip()}")
                 return
             if _plyer_notification is not None:
-                _plyer_notification.notify(title=title, message=body,
+                # Windows refuses longer texts: 64 and 256 characters including the end mark.
+                _plyer_notification.notify(title=title[:63], message=body[:255],
                                            app_name="Crypto Scanner", timeout=10)
         except Exception as e:
             self.logger.warning(f"Popup failed: {e}")

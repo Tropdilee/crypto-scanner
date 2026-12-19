@@ -18,8 +18,8 @@ Commands:
 
 --role picks the launcher: "headless" (Pi / server) or "desktop" (popups). How it runs
 is detected: a system service (Pi), a systemd user service (Linux desktop,
-installed on first "on"), or a plain background process where there is no
-systemd (Windows, macOS).
+installed on first "on"), or a background process where there is no systemd.
+On Windows and macOS "on" also makes that process start at login.
 
 Credentials arrive on stdin, never on the command line, so they do not show up
 in `ps` or in shell history.
@@ -37,13 +37,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 os.chdir(HERE)
 sys.path.insert(0, HERE)
 
+import platform_support  # noqa: E402
 import secrets_store  # noqa: E402
+from platform_support import IS_MAC, IS_WINDOWS  # noqa: E402
 
 LAUNCHERS = {"headless": "scanner_headless.py", "desktop": "scanner_desktop.py"}
 # Overridable so the tests can use a throwaway unit without touching the real one.
 UNIT = os.environ.get("CRYPTO_SCANNER_UNIT", "crypto-scanner.service")
 ROLE = "headless"
-IS_WINDOWS = os.name == "nt"
 
 
 def _run(cmd, timeout=15):
@@ -108,25 +109,30 @@ def _pidfile():
     return os.path.join(HERE, f"scanner-{ROLE}.pid")
 
 
-def _pid_alive(pid):
-    try:
-        os.kill(pid, 0)
-    except (OSError, ValueError):
-        return False
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as f:
-            return _launcher().encode() in f.read()
-    except OSError:
-        return True          # no /proc (Windows/macOS): trust the pid
+def _stopfile():
+    return os.path.join(HERE, f"scanner-{ROLE}.stop")
 
 
 def _proc_pid():
+    """The pid from the pid file, if that process is still our scanner."""
     try:
         with open(_pidfile()) as f:
-            pid = int(f.read().strip())
+            pid, _, saved = f.read().strip().partition(" ")
+        identity = platform_support.process_identity(int(pid))
     except (OSError, ValueError):
         return None
-    return pid if _pid_alive(pid) else None
+    if not identity:
+        return None
+    # The pid may have been reused by another program since.
+    ours = identity == saved if IS_WINDOWS else _launcher() in identity
+    return int(pid) if ours else None
+
+
+def _remove(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 def _proc_start():
@@ -135,14 +141,21 @@ def _proc_start():
     kwargs = {"cwd": HERE, "stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL,
               "stderr": subprocess.DEVNULL}
     if IS_WINDOWS:
-        kwargs["creationflags"] = 0x00000008 | 0x00000200   # DETACHED_PROCESS | NEW_PROCESS_GROUP
+        # Hidden console rather than DETACHED_PROCESS: the venv's python.exe starts the
+        # real Python as a child, which would open a console window of its own.
+        kwargs["creationflags"] = 0x08000000 | 0x00000200   # CREATE_NO_WINDOW | NEW_PROCESS_GROUP
+        # Windows cannot ask a process to stop the way SIGTERM does, so the
+        # scanner watches for this file instead.
+        _remove(_stopfile())
+        kwargs["env"] = {**os.environ, "CRYPTO_SCANNER_STOP_FILE": _stopfile()}
     else:
         kwargs["start_new_session"] = True                  # survives the caller and logout
-    p = subprocess.Popen([sys.executable, _launcher()], **kwargs)
+    p = subprocess.Popen([platform_support.python_exe(), os.path.join(HERE, _launcher())], **kwargs)
     with open(_pidfile(), "w") as f:
-        f.write(str(p.pid))
+        f.write(f"{p.pid} {platform_support.process_identity(p.pid) or ''}" if IS_WINDOWS else str(p.pid))
     time.sleep(1.5)
-    if not _pid_alive(p.pid):
+    if p.poll() is not None:
+        _remove(_pidfile())
         return False, "the scanner exited straight away; check its log file"
     return True, "started"
 
@@ -151,22 +164,29 @@ def _proc_stop():
     pid = _proc_pid()
     if not pid:
         return True, "was not running"
-    os.kill(pid, signal.SIGTERM)                 # the scanner flushes its queue on SIGTERM
+    # Either way the scanner flushes its queue and closes its database first.
+    if IS_WINDOWS:
+        with open(_stopfile(), "w"):
+            pass
+    else:
+        os.kill(pid, signal.SIGTERM)
     for _ in range(60):
-        if not _pid_alive(pid):
+        if not _proc_pid():
             break
         time.sleep(0.5)
     else:
-        os.kill(pid, signal.SIGKILL if hasattr(signal, "SIGKILL") else signal.SIGTERM)
-    try:
-        os.remove(_pidfile())
-    except OSError:
-        pass
+        # On Windows SIGTERM means "end it now", like SIGKILL elsewhere.
+        os.kill(pid, signal.SIGTERM if IS_WINDOWS else signal.SIGKILL)
+    _remove(_stopfile())
+    _remove(_pidfile())
     return True, "stopped"
 
 
 def _instances():
-    """Every running copy of this launcher, however it was started (Linux only)."""
+    """Every running copy of this launcher, however it was started (not on Windows)."""
+    if IS_MAC:
+        return [pid for pid, command in platform_support.mac_processes()
+                if _launcher() in command and "python" in command.lower()]
     pids = []
     if not os.path.isdir("/proc"):
         return pids
@@ -184,6 +204,10 @@ def _instances():
 
 # ---------------------------------------------------------------- state
 
+def _admin_script():
+    return os.path.join(HERE, "scanner_admin.py")
+
+
 def _service():
     scope = _scope()
     info = {"role": ROLE, "scope": scope, "running": False, "enabled": False,
@@ -199,7 +223,10 @@ def _service():
     else:
         info["pid"] = _proc_pid()
         info["running"] = info["pid"] is not None
-    if info["pid"]:
+        info["enabled"] = platform_support.login_enabled(_admin_script())
+    if info["pid"] and IS_MAC:
+        info["rss_mb"] = platform_support.mac_rss_mb(info["pid"])
+    elif info["pid"]:
         try:
             with open(f"/proc/{info['pid']}/status") as f:
                 for line in f:
@@ -225,11 +252,9 @@ def _host():
             info["temp_c"] = round(int(f.read()) / 1000, 1)
     except (OSError, ValueError):
         pass
-    try:
-        with open("/proc/uptime") as f:
-            info["uptime_s"] = int(float(f.read().split()[0]))
-    except (OSError, ValueError):
-        pass
+    uptime = platform_support.uptime_seconds()
+    if uptime is not None:
+        info["uptime_s"] = int(uptime)
     return info
 
 
@@ -361,6 +386,7 @@ def _result(ok, message):
 def _do(action):
     """start / stop / restart / on / off, whatever the scope."""
     scope = _scope()
+    at_login, login_problem = False, "no systemd here"
     if scope == "user-installable" and action in ("on", "start", "restart"):
         if not _install_user_unit():
             return _result(False, "Could not install the user service.")
@@ -381,13 +407,18 @@ def _do(action):
             ok, msg = _proc_start()
             if not ok:
                 return _result(False, msg)
+        if action == "off":
+            platform_support.login_disable(_admin_script())
+        elif action == "on" and platform_support.login_supported():
+            at_login, login_problem = platform_support.login_enable(
+                _admin_script(), "--role", ROLE, "start")
     done = {"start": "Started.", "stop": "Stopped.", "restart": "Restarted.",
             "on": "Turned on.", "off": "Turned off."}[action]
     if action in ("start", "on", "restart"):
         done += " No alerts for about an hour while the window fills."
-    if action == "on" and scope == "process":
-        done += " (No systemd here, so it will not start again by itself after a reboot.)"
-    if action == "on" and scope == "user":
+    if action == "on" and scope == "process" and not at_login:
+        done += f" (It will not start again by itself after a reboot: {login_problem}.)"
+    if action == "on" and (scope == "user" or at_login):
         done += " It starts again when you log in."
     return _result(True, done)
 

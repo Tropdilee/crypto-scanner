@@ -210,8 +210,9 @@ def test_secrets_store():
     raw = open("s.env").read()
     assert tok not in raw and chat not in raw and "_ENC=" in raw
     assert S.load_credentials("s.env") == (tok, chat)
-    assert oct(os.stat("s.env").st_mode & 0o777) == "0o600"
-    assert oct(os.stat(S.key_file()).st_mode & 0o777) == "0o600"
+    if os.name != "nt":          # Windows has no such modes; the key sits in the user's profile
+        assert oct(os.stat("s.env").st_mode & 0o777) == "0o600"
+        assert oct(os.stat(S.key_file()).st_mode & 0o777) == "0o600"
     d = S.describe("s.env")
     assert d["encrypted"] and d["token_last4"] == "4321" and d["chat_last4"] == "1234"
     assert tok not in json.dumps(d) and S.mask(tok).endswith("4321") and tok[:-4] not in S.mask(tok)
@@ -249,7 +250,7 @@ def _admin(args, payload=None, folder=None):
 def _admin_copy(name):
     folder = os.path.join(WORKDIR, name)
     os.makedirs(folder, exist_ok=True)
-    for f in ("scanner_core.py", "secrets_store.py", "scanner_admin.py", "config_editor.py"):
+    for f in ("scanner_core.py", "platform_support.py", "secrets_store.py", "scanner_admin.py", "config_editor.py"):
         shutil.copy(os.path.join(PROJECT, f), folder)
     return folder
 
@@ -280,6 +281,53 @@ def test_admin_unit_ownership():
     scanner_admin.HERE = os.path.join(WORKDIR, "somewhere-else")
     assert not scanner_admin._unit_is_ours(unit)
     ok("a service only counts if it runs this folder, never another install's")
+
+
+def test_process_identity():
+    import subprocess
+    import platform_support as P
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        time.sleep(0.5)
+        first = P.process_identity(p.pid)
+        assert first and P.process_identity(p.pid) == first
+        assert p.poll() is None, "checking a process must not disturb it"
+    finally:
+        p.kill()
+        p.wait()
+    assert P.process_identity(p.pid) is None
+    assert P.uptime_seconds() > 0
+    ok("a running process is recognised, left alone, and seen to be gone afterwards")
+
+
+def test_login_entry():
+    import platform_support as P
+    if not P.login_supported():
+        return ok("login entry: skipped, Linux uses systemd")
+    P.LOGIN_NAME = "crypto-scanner-test"
+    script = os.path.join(WORKDIR, "with space", "scanner_admin.py")
+    other = os.path.join(WORKDIR, "other", "scanner_admin.py")
+    try:
+        assert not P.login_enabled(script)
+        assert P.login_enable(script, "--role", "desktop", "start") == (True, "")
+        assert P.login_enabled(script) and P.login_command()[1:] == [script, "--role", "desktop", "start"]
+        assert not P.login_enabled(other) and not P.login_enable(other, "start")[0]
+        P.login_disable(other)
+        assert P.login_enabled(script), "another install removed our entry"
+    finally:
+        P.login_disable(script)
+    assert P.login_command() is None
+    ok("login entry: added, recognised as ours, protected from other installs, removed")
+
+
+def test_mac_popup_script():
+    if sys.platform != "darwin":
+        return ok("macOS popup script: skipped, not macOS")
+    import subprocess
+    from desktop_notify import MAC_POPUP
+    r = subprocess.run(["osacompile", "-o", "popup.scpt", "-e", MAC_POPUP], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    ok("macOS popup script compiles")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,114 @@
+"""
+End-to-end check of on/off, with the real scanner in a throwaway copy.
+
+    ./venv/bin/python tests/smoke_background.py [--live]
+
+Turns the scanner on in the background, opens the manager window on it, and turns
+it off again, checking that it stopped cleanly. With --live it must also connect to
+the exchange. Never uses your own config, credentials, service or login entry.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FOLDER = os.path.join(tempfile.mkdtemp(prefix="scanner-smoke-"), "with space")
+LOG = os.path.join(FOLDER, "crypto_alerts_headless_bitvavo.log")
+ROLE = ["--role", "headless"]           # this role never installs a systemd user service
+os.environ["CRYPTO_SCANNER_UNIT"] = "crypto-scanner-smoke-test.service"
+os.environ["CRYPTO_SCANNER_LOGIN_NAME"] = "crypto-scanner-smoke-test"
+os.environ["CRYPTO_SCANNER_KEY_FILE"] = os.path.join(FOLDER, "keys", "secret.key")
+
+
+def admin(action):
+    r = subprocess.run([sys.executable, os.path.join(FOLDER, "scanner_admin.py"), *ROLE, action],
+                       capture_output=True, text=True, timeout=90)
+    assert r.stdout.strip(), r.stderr
+    answer = json.loads(r.stdout.strip().splitlines()[-1])
+    print(action, "->", json.dumps(answer.get("service", answer)), answer.get("message", ""))
+    assert answer["ok"], answer
+    return answer
+
+
+def log_text():
+    try:
+        with open(LOG, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def wait_for(text, seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        if text in log_text():
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def check_window():
+    sys.path.insert(0, FOLDER)
+    import tkinter as tk
+    import manager_gui as G
+    G.SETTINGS_FILE = os.path.join(FOLDER, "gui-settings.json")
+    G.LocalTarget.role = "headless"
+    root = tk.Tk()
+    failures = []
+    root.report_callback_exception = lambda *e: failures.append(e)
+    app = G.App(root)
+    end = time.time() + 30
+    while time.time() < end and not (app.state["local"] and app.txt.get("1.0", "end").strip()):
+        root.update()
+        time.sleep(0.05)
+    status, shown = app.state["local"], app.txt.get("1.0", "end").strip()
+    root.destroy()
+    assert not failures, failures
+    assert status and status["ok"] and status["service"]["running"], status
+    assert shown, "the window shows no log"
+    print("manager window: sees the running scanner and its log")
+
+
+def main():
+    shutil.copytree(PROJECT, FOLDER, ignore=lambda d, names: [
+        n for n in names if n in ("venv", "archive", "tests", "docs", ".env", "config.json", "__pycache__")
+        or n.startswith(".git") or n.endswith((".db", ".log", ".docx", ".pid"))])
+    with open(os.path.join(FOLDER, "config.json"), "w") as f:
+        json.dump({"enable_telegram_alert": False, "log_to_console": False}, f)
+    auto = sys.platform in ("win32", "darwin")
+    try:
+        s = admin("on")["service"]
+        assert s["running"] and s["scope"] == "process" and s["enabled"] == auto, s
+        again = admin("start")["service"]
+        assert again["pid"] == s["pid"], "a second start must not start a second copy"
+        if "--live" in sys.argv:
+            assert wait_for("Subscribed to", 60), log_text()
+            print("connected to the exchange")
+        if "--no-window" not in sys.argv:
+            check_window()
+        new = admin("restart")["service"]
+        assert new["running"] and new["pid"] != s["pid"], new
+        time.sleep(3)
+        began = time.time()
+        s = admin("off")["service"]
+        assert not s["running"] and not s["enabled"], s
+        # A forced kill would take 30 s and leave no 'Scanner stopped' line.
+        assert time.time() - began < 25 and log_text().count("Scanner stopped") == 2, log_text()
+        left = [n for n in os.listdir(FOLDER) if n.endswith((".pid", ".stop"))]
+        assert not left, left
+        print("\nBACKGROUND CHECK PASSED")
+    except BaseException:
+        print("--- scanner log ---\n" + log_text())
+        raise
+    finally:
+        subprocess.run([sys.executable, os.path.join(FOLDER, "scanner_admin.py"), *ROLE, "off"],
+                       capture_output=True)
+        shutil.rmtree(os.path.dirname(FOLDER), ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

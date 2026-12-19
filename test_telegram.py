@@ -16,7 +16,7 @@ try:
     from dotenv import load_dotenv
     load_dotenv()
 except ImportError:
-    print("python-dotenv is missing. Install it with: ./venv/bin/pip install python-dotenv")
+    print("python-dotenv is missing. Run install.py first (python3 install.py; Windows: py install.py).")
     sys.exit(1)
 
 # Reads encrypted or plain credentials, the same way the scanner does.

@@ -2,7 +2,7 @@
 Crypto Scanner Manager: one window for the scanner on this computer and/or on
 a remote device such as a Raspberry Pi.
 
-    ./venv/bin/python manager_gui.py
+    ./run_manager.sh        (Windows: run_manager.bat)
 
 - Devices: turn the scanner on or off on this computer or the remote device,
   or move it from one to the other (the window offers to turn the other one
@@ -33,6 +33,7 @@ from tkinter.scrolledtext import ScrolledText
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+from platform_support import IS_WINDOWS, NO_WINDOW, python_exe  # noqa: E402
 from secrets_store import mask, validate  # noqa: E402  (no encryption happens in the window)
 
 SETTINGS_FILE = os.path.expanduser("~/.config/crypto-scanner-gui/settings.json")
@@ -69,12 +70,14 @@ def _parse(lines):
 class LocalTarget:
     """The scanner on this computer, managed by running scanner_admin.py directly."""
     key, label, role = "local", "This computer", "desktop"
+    min_poll_seconds = 0
 
     def admin(self, action, payload=None, timeout=90):
         try:
-            r = subprocess.run([sys.executable, os.path.join(HERE, "scanner_admin.py"), "--role", self.role, action],
+            r = subprocess.run([python_exe(), os.path.join(HERE, "scanner_admin.py"), "--role", self.role, action],
                                input=json.dumps(payload) if payload is not None else None,
-                               capture_output=True, text=True, timeout=timeout, cwd=HERE)
+                               capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=timeout, cwd=HERE, **NO_WINDOW)
         except subprocess.TimeoutExpired:
             return {"ok": False, "message": f"no answer within {timeout}s"}
         return _parse(r.stdout) or {"ok": False, "message": r.stderr.strip()[-300:] or "no answer"}
@@ -105,22 +108,30 @@ class LocalTarget:
 
 
 class RemoteTarget:
-    """The scanner on a remote device, over one shared SSH connection."""
+    """
+    The scanner on a remote device, over SSH.
+
+    One shared connection, except on Windows: its ssh cannot share connections, so
+    every command logs in again there and the log is checked less often.
+    """
     key, label, role = "remote", "Remote device", "headless"
+    min_poll_seconds = 15 if IS_WINDOWS else 0
 
     def __init__(self, host, user, folder):
         self.host, self.user, self.folder = host, user, folder
-        self.control = os.path.expanduser("~/.ssh/cm-crypto-scanner-%r@%h-%p")
+        # %C is a fixed-length hash; macOS allows only about 100 characters here.
+        self.control = os.path.expanduser("~/.ssh/cm-cs-%C")
 
     def _ssh(self):
-        return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
-                "-o", "ControlMaster=auto", "-o", f"ControlPath={self.control}",
-                "-o", "ControlPersist=120", f"{self.user}@{self.host}"]
+        share = [] if IS_WINDOWS else ["-o", "ControlMaster=auto", "-o", f"ControlPath={self.control}",
+                                       "-o", "ControlPersist=120"]
+        return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", *share, f"{self.user}@{self.host}"]
 
     def shell(self, command, stdin=None, timeout=30):
         try:
             r = subprocess.run(self._ssh() + [command], input=stdin, capture_output=True,
-                               text=True, timeout=timeout)
+                               text=True, encoding="utf-8", errors="replace",
+                               timeout=timeout, **NO_WINDOW)
             return r.returncode, r.stdout, r.stderr.strip()
         except subprocess.TimeoutExpired:
             return 124, "", f"no answer from {self.host} within {timeout}s"
@@ -141,6 +152,8 @@ class RemoteTarget:
         return out if code == 0 else None
 
     def close(self):
+        if IS_WINDOWS:
+            return
         subprocess.run(self._ssh()[:-1] + ["-O", "exit", f"{self.user}@{self.host}"],
                        capture_output=True, timeout=5)
 
@@ -381,7 +394,8 @@ class App:
         s, h = r["service"], r["host"]
         name = h.get("hostname", "")
         if s["running"]:
-            boot = {"system": "starts at boot", "user": "starts at login"}.get(s["scope"], "won't restart by itself")
+            boot = {"system": "starts at boot", "user": "starts at login"}.get(
+                s["scope"], "starts at login" if s.get("enabled") else "won't restart by itself")
             text, colour = f"● on  ({boot})", GREEN
         else:
             text, colour = "○ off", GREY
@@ -620,7 +634,7 @@ class App:
         t = self.target()
         now = time.time()
         if (not t or self.paused.get() or self.log_busy or not self.log_path
-                or now - self._last_poll < self.settings["poll_seconds"]):
+                or now - self._last_poll < max(self.settings["poll_seconds"], t.min_poll_seconds)):
             return
         self._last_poll = now
         self.log_busy = True

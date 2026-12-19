@@ -15,7 +15,7 @@ Asks where the scanner should run - this computer, a remote device over SSH
   - which device actually runs it, so you never get every alert twice.
 
 Afterwards, the manager window does everything day to day:
-    ./run_manager.sh            (Windows: venv\\Scripts\\python manager_gui.py)
+    ./run_manager.sh            (Windows: run_manager.bat)
 
 Uses only the Python standard library, so it runs before anything is installed.
 Nothing is sent anywhere except to the remote device you name.
@@ -38,7 +38,7 @@ TTY = "-t" if sys.stdin.isatty() else "-n"
 
 # What a remote device needs.
 REMOTE_FILES = ["scanner_core.py", "secrets_store.py", "scanner_admin.py", "scanner_headless.py",
-                "config_editor.py", "calibrate_threshold.py", "test_telegram.py",
+                "platform_support.py", "config_editor.py", "calibrate_threshold.py", "test_telegram.py",
                 "crypto-scanner.service.template", "install_headless.sh", "README.md"]
 
 
@@ -135,7 +135,8 @@ def check_python():
         else:
             raise SystemExit(f"Install them with: sudo apt-get install {' '.join(missing)}")
     elif missing:
-        raise SystemExit(f"Missing Python parts: {', '.join(missing)}. Install a full Python from python.org.")
+        hint = " With Homebrew: brew install python-tk." if platform.system() == "Darwin" else ""
+        raise SystemExit(f"Missing Python parts: {', '.join(missing)}. Install a full Python from python.org.{hint}")
     if platform.system() == "Linux" and not shutil.which("notify-send"):
         say("  Note: notify-send is missing, so desktop popups won't show. "
             "Install it with: sudo apt-get install libnotify-bin")
@@ -190,10 +191,13 @@ def setup_ssh():
         if shutil.which("ssh-copy-id"):
             run(["ssh-copy-id", host], interactive=True)
         else:
-            pub = open(key + ".pub").read().strip()
-            say("  Add this line to ~/.ssh/authorized_keys on the device, then run install.py again:")
-            say(f"  {pub}")
-            raise SystemExit()
+            # Windows has no ssh-copy-id; this does the same. ssh asks for the password itself.
+            if not os.path.exists(key + ".pub"):
+                raise SystemExit(f"No SSH key found ({key}.pub). Run install.py again and let it create one.")
+            with open(key + ".pub", "rb") as f:
+                pub = f.read().strip() + b"\n"
+            say("  Adding your key to the device; type its password when asked.")
+            subprocess.run(["ssh", host, "umask 077; mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"], input=pub)
         if subprocess.run(["ssh", "-o", "BatchMode=yes", host, "true"], capture_output=True).returncode != 0:
             raise SystemExit("Still can't log in with the key. Check the address, user and password.")
     return host, folder
@@ -348,7 +352,7 @@ def main():
                                              ". Turn it on from the manager window."))
 
     step("Done")
-    gui = "venv\\Scripts\\python manager_gui.py" if IS_WINDOWS else "./run_manager.sh"
+    gui = "run_manager.bat  (double-click it)" if IS_WINDOWS else "./run_manager.sh"
     say(f"  Open the manager window:  {gui}")
     say("  Settings, Telegram, on/off and the log are all there.")
     return 0

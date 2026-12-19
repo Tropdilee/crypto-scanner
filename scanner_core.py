@@ -25,6 +25,8 @@ from collections import defaultdict, deque
 import requests
 from websocket import WebSocketApp
 
+from platform_support import IS_MAC, IS_WINDOWS, PY_HINT, uptime_seconds
+
 try:
     from dotenv import load_dotenv
     load_dotenv()
@@ -32,6 +34,19 @@ except Exception:
     pass
 
 CONFIG_FILE = "config.json"
+
+
+def ws_ssl_options():
+    """
+    Certificates for the WebSocket. Python from python.org on macOS comes without
+    any, and Windows only has those it needed before, so use the set that requests
+    brings along. Linux keeps using the system's.
+    """
+    if IS_MAC or IS_WINDOWS:
+        import certifi
+        return {"ca_certs": certifi.where()}
+    return None
+
 
 # Resolution of the in-memory price history; see process_ticker.
 PRICE_BUCKET_SECONDS = 10
@@ -573,7 +588,7 @@ class TelegramNotifier(Notifier):
         self.url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
         if self.enabled and CREDENTIALS_PLAIN:
             logger.warning("Telegram credentials are stored unencrypted in .env; convert them with: "
-                           "./venv/bin/python secrets_store.py encrypt")
+                           f"{PY_HINT} secrets_store.py encrypt")
         if config["enable_telegram_alert"] and not self.enabled:
             if CREDENTIALS_ERROR:
                 logger.error(f"Telegram credentials could not be read: {CREDENTIALS_ERROR}")
@@ -969,12 +984,8 @@ class Scanner:
 
     @staticmethod
     def _system_uptime_seconds():
-        """Seconds since the machine booted, or None where /proc is unavailable (Windows)."""
-        try:
-            with open("/proc/uptime", "r") as f:
-                return float(f.read().split()[0])
-        except (OSError, ValueError, IndexError):
-            return None
+        """Seconds since the machine booted, or None if unknown."""
+        return uptime_seconds()
 
     @staticmethod
     def _format_duration(seconds):
@@ -1099,7 +1110,17 @@ class Scanner:
             except Exception:
                 pass
 
+    def _watch_stop_file(self, path):
+        """Windows has no SIGTERM to ask for a clean stop; scanner_admin.py creates this file."""
+        while not self.stop_event.wait(1):
+            if os.path.exists(path):
+                self.shutdown()
+
     def run(self):
+        stop_file = os.environ.get("CRYPTO_SCANNER_STOP_FILE")
+        if stop_file:
+            threading.Thread(target=self._watch_stop_file, args=(stop_file,),
+                             name="stop-file", daemon=True).start()
         try:
             signal.signal(signal.SIGINT, self.shutdown)
             signal.signal(signal.SIGTERM, self.shutdown)
@@ -1134,7 +1155,7 @@ class Scanner:
                     on_error=self.on_error,
                     on_close=self.on_close,
                 )
-                self.ws.run_forever(ping_interval=20, ping_timeout=10)
+                self.ws.run_forever(ping_interval=20, ping_timeout=10, sslopt=ws_ssl_options())
                 delay = self.config["reconnect_delay_seconds"]
             except Exception as e:
                 self.logger.error(f"Reconnecting after error: {e}")

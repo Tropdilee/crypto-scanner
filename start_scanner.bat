@@ -1,12 +1,11 @@
 @echo off
+rem Runs the desktop scanner in this window. Stop it with Ctrl+C.
 cd /d "%~dp0"
 if not exist "venv\Scripts\python.exe" (
-  echo No venv found. Create one first with:
-  echo   python -m venv venv
-  echo   venv\Scripts\pip install requests websocket-client python-dotenv plyer
+  echo Not installed yet. Run this first:  py install.py
   pause
   exit /b 1
 )
 venv\Scripts\python.exe scanner_desktop.py
-REM Keep the window open if the script stops or crashes, so you can read the error.
+rem Keep the window open if the scanner stops or crashes, so you can read the error.
 pause

@@ -1,0 +1,39 @@
+name: tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.9", "3.13"]
+        exclude:
+          # Not offered for Apple processors by actions/setup-python on every image.
+          - {os: macos-latest, python: "3.9"}
+        include:
+          - {os: macos-latest, python: "3.11"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install with the real installer (this computer, no Telegram, don't start)
+        shell: bash
+        run: printf '1\nn\nn\n' | python install.py
+      - name: Regression tests
+        shell: bash
+        run: $([ "$RUNNER_OS" = Windows ] && echo venv/Scripts/python || echo venv/bin/python) tests/test_scanner.py
+      - name: On, window, restart, off - with a live exchange connection
+        shell: bash
+        run: |
+          PY=venv/bin/python; RUN=
+          if [ "$RUNNER_OS" = Windows ]; then PY=venv/Scripts/python; fi
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y -q xvfb >/dev/null; RUN="xvfb-run -a"; fi
+          $RUN $PY tests/smoke_background.py --live

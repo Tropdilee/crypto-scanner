@@ -2,5 +2,5 @@ requests
 websocket-client
 python-dotenv
 cryptography
-# Desktop popups on Windows and macOS; Linux uses notify-send instead.
-plyer; platform_system != "Linux"
+# Desktop popups on Windows; Linux uses notify-send and macOS osascript.
+plyer; platform_system == "Windows"

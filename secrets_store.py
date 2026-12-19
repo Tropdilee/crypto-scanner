@@ -28,6 +28,8 @@ import re
 import stat
 import tempfile
 
+from platform_support import PY_HINT
+
 FIELDS = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID")
 ENV_FILE = ".env"
 
@@ -45,7 +47,7 @@ def _fernet(create=False):
         from cryptography.fernet import Fernet
     except ImportError as e:
         raise RuntimeError("the 'cryptography' package is missing; "
-                           "install it with: ./venv/bin/pip install cryptography") from e
+                           f"install it with: {PY_HINT} -m pip install cryptography") from e
     path = key_file()
     if not os.path.exists(path):
         if not create:
@@ -79,7 +81,7 @@ def write_env(values, path=ENV_FILE):
     folder = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".env.")
     try:
-        os.fchmod(fd, 0o600)
+        # mkstemp already creates the file readable only by you.
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             for k, v in values.items():
                 f.write(f"{k}={v}\n")
@@ -176,6 +178,8 @@ def describe(path=ENV_FILE):
 def _cli():
     import getpass
     import sys
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")      # consoles without a bullet character
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "set":
         # getpass hides the token while typing; it needs a terminal, so fall back
@@ -185,7 +189,7 @@ def _cli():
         chat = input("Telegram chat id (run test_telegram.py to find it, Enter to skip): ").strip()
         if not chat:
             print("A chat id is needed too. Message your bot, then run: "
-                  "./venv/bin/python test_telegram.py")
+                  f"{PY_HINT} test_telegram.py")
             return 1
         try:
             save_credentials(token, chat)
@@ -210,7 +214,7 @@ def _cli():
         if d["error"]:
             print(f"Problem: {d['error']}")
         elif not d["configured"]:
-            print("No Telegram details stored. Run: ./venv/bin/python secrets_store.py set")
+            print(f"No Telegram details stored. Run: {PY_HINT} secrets_store.py set")
         else:
             state = "encrypted" if d["encrypted"] else "NOT encrypted (run: secrets_store.py encrypt)"
             print(f"token {mask(d['token_last4'])}, chat {mask(d['chat_last4'])}: {state}")
