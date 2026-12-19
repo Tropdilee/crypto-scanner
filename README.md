@@ -33,7 +33,7 @@ before anything else is installed, and it is safe to run again.
 Then use the manager window for everything day to day:
 
 ```bash
-./run_manager.sh            # Windows: venv\Scripts\python manager_gui.py
+./run_manager.sh            # Windows: double-click run_manager.bat
 ```
 
 To update a remote device after changing the code:
@@ -46,8 +46,10 @@ It copies the latest files (never its `config.json`, `.env` or database) and off
 restart the scanner there.
 
 **Tested on:** Ubuntu 24.04 as "this computer", and a Raspberry Pi 3 running Raspberry
-Pi OS (Debian 13) as the remote device. **Windows and macOS are not tested yet**: the
-code paths exist but have never been run. Reports are welcome.
+Pi OS (Debian 13) as the remote device. On **Windows and macOS** every change is tested
+automatically on GitHub's machines: installing, turning the scanner on and off, the
+manager window and a live exchange connection. Popups, sound, starting at login and
+managing a remote device have not been tried by hand there yet. Reports are welcome.
 
 ## Telegram
 
@@ -78,8 +80,10 @@ in to that machine as you.
 
 - **Where the scanner runs**: on/off for this computer and for the remote device.
   Turning one on offers to turn the other off. "On" also means it comes back by itself:
-  at boot on a remote device, at login on a Linux desktop. Without systemd (Windows,
-  macOS) it runs as a background process that does not survive a reboot.
+  at boot on a remote device, at login on a desktop. On Windows and macOS it runs as a
+  background process; unlike a systemd service it is not restarted if it crashes. On
+  macOS, keep the project folder out of Desktop, Documents and Downloads: macOS may stop
+  programs started at login from reading those.
 - **Overview & log**: status, memory, temperature, and the end of the saved log file,
   refreshed only when that file changes. It reads the file and is not wired into the
   scanner, so closing the window never affects the scanner.
@@ -91,7 +95,8 @@ in to that machine as you.
 
 Remote devices are reached over SSH with your key. The window's connection settings
 (no secrets) live in `~/.config/crypto-scanner-gui/settings.json`. While it is open it
-keeps one SSH connection to the remote device (about 7 MB there).
+keeps one SSH connection to the remote device (about 7 MB there). On Windows, ssh cannot
+keep a shared connection, so it logs in for each check and reads the log every 15 seconds.
 
 Prefer the terminal? `./venv/bin/python config_editor.py` edits the same settings.
 
@@ -147,12 +152,13 @@ price did afterwards. Fees, spread and slippage are not included.
 
 ```
 install.py               installer: this computer, a remote device, or both (--update)
-manager_gui.py           the manager window (run_manager.sh opens it)
+manager_gui.py           the manager window (run_manager.sh opens it, run_manager.bat on Windows)
 
 scanner_core.py          all the scanning logic: exchanges, alert rule, database, Telegram
 scanner_headless.py      launcher for a Pi / server, run under systemd
 scanner_desktop.py       launcher with popups and sound, for a desktop or laptop
 desktop_notify.py        popups and sound per operating system
+platform_support.py      processes, start at login and uptime per operating system
 
 scanner_admin.py         status, settings and on/off, used by the window locally and over SSH
 secrets_store.py         encrypted Telegram credentials
@@ -162,6 +168,7 @@ test_telegram.py         check your Telegram setup
 install_headless.sh      installs the headless service; install.py runs it on the remote device
 run_scanner.sh           run the desktop scanner in a terminal (start_scanner.bat on Windows)
 tests/test_scanner.py    regression tests
+tests/smoke_background.py  turns a throwaway copy on and off for real
 ```
 
 All machines share one `config.json` format; the headless launcher simply ignores the
@@ -185,7 +192,9 @@ popup settings.
 ```
 
 No network or Telegram needed. It runs in a temporary folder, so your real
-`config.json`, database and logs are never touched.
+`config.json`, database and logs are never touched. `tests/smoke_background.py --live`
+does the same with a real scanner and exchange connection. GitHub runs both on Linux,
+Windows and macOS for every push.
 
 ## Uninstall
 
@@ -193,7 +202,8 @@ Turn the scanner off in the manager window on each device (this also stops it st
 at boot), then delete the project folder and `~/.config/crypto-scanner`. On a remote
 device, also remove the service: `sudo rm /etc/systemd/system/crypto-scanner.service`
 followed by `sudo systemctl daemon-reload`. On a Linux desktop the user service is
-`~/.config/systemd/user/crypto-scanner.service`.
+`~/.config/systemd/user/crypto-scanner.service`. On Windows and macOS, turning it off
+also removes the login entry.
 
 ## License
 

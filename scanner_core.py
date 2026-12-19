@@ -1099,7 +1099,15 @@ class Scanner:
 
     # ---------- lifecycle ----------
 
-    def shutdown(self, signum=None, frame=None):
+    def on_signal(self, signum=None, frame=None):
+        """
+        A signal interrupts the main thread wherever it is, often halfway through
+        reading a message and holding the WebSocket's lock. Closing the connection
+        from here would wait for that same lock forever, so another thread does it.
+        """
+        threading.Thread(target=self.shutdown, name="shutdown", daemon=True).start()
+
+    def shutdown(self):
         if self.stop_event.is_set():
             return
         self.logger.info("Shutting down; flushing pending writes")
@@ -1122,8 +1130,8 @@ class Scanner:
             threading.Thread(target=self._watch_stop_file, args=(stop_file,),
                              name="stop-file", daemon=True).start()
         try:
-            signal.signal(signal.SIGINT, self.shutdown)
-            signal.signal(signal.SIGTERM, self.shutdown)
+            signal.signal(signal.SIGINT, self.on_signal)
+            signal.signal(signal.SIGTERM, self.on_signal)
         except ValueError:
             # run() was not called from the main thread; the caller handles stopping.
             pass

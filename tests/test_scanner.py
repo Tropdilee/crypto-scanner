@@ -136,13 +136,13 @@ def test_startup_notice():
     Collect.got = []
     sc = make_scanner({"exchange": "bitvavo"}, "notice", sinks=[Collect])
     sc.tracked_symbols = {"A-EUR", "B-EUR"}
-    sc._system_uptime_seconds = staticmethod(lambda: 47)
+    sc._system_uptime_seconds = lambda: 47
     sc.send_startup_notice()
     time.sleep(0.3)
     assert "system rebooted (47s ago)" in Collect.got[0]["text"], Collect.got
     assert "Exchange: bitvavo" in Collect.got[0]["text"]
     Collect.got = []
-    sc._system_uptime_seconds = staticmethod(lambda: 3 * 86400)
+    sc._system_uptime_seconds = lambda: 3 * 86400
     sc.send_startup_notice()
     time.sleep(0.3)
     assert "service restarted (system up 3d 0h)" in Collect.got[0]["text"]
@@ -188,6 +188,38 @@ def test_shutdown_flush():
     for s in sc.sinks:
         s.stop(timeout=2)
     ok("shutdown flushes the write queue; WAL active")
+
+
+def test_stop_while_reading():
+    """A stop signal must not deadlock when it lands while a message is being read."""
+    import signal
+    import threading
+    read_lock, closed = threading.Lock(), []
+
+    class BusyApp:                      # stands in for WebSocketApp
+        def __init__(self, *a, **k):
+            pass
+
+        def run_forever(self, **k):
+            with read_lock:             # the main thread is reading a message
+                signal.raise_signal(signal.SIGINT)
+                time.sleep(0.2)
+            time.sleep(0.5)
+
+        def close(self):
+            closed.append(read_lock.acquire(timeout=5))
+
+    sc = make_scanner({}, "stopping")
+    real, handlers = C.WebSocketApp, [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)]
+    C.WebSocketApp = BusyApp
+    try:
+        sc.run()
+    finally:
+        C.WebSocketApp = real
+        signal.signal(signal.SIGINT, handlers[0])
+        signal.signal(signal.SIGTERM, handlers[1])
+    assert closed == [True], "closing waited for a lock the interrupted thread holds"
+    ok("a stop signal in the middle of a message stops cleanly instead of hanging")
 
 
 def test_editor():

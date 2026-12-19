@@ -13,10 +13,12 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.9", "3.13"]
         exclude:
-          # Not offered for Apple processors by actions/setup-python on every image.
+          # Python 3.9 is not offered on these images.
           - {os: macos-latest, python: "3.9"}
+          - {os: ubuntu-latest, python: "3.9"}
         include:
           - {os: macos-latest, python: "3.11"}
+          - {os: ubuntu-24.04, python: "3.9"}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
