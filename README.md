@@ -50,6 +50,7 @@ Pi OS (Debian 13) as the remote device. On **Windows and macOS** every change is
 automatically on GitHub's machines: installing, turning the scanner on and off, the
 manager window and a live exchange connection. Popups, sound, starting at login and
 managing a remote device have not been tried by hand there yet. Reports are welcome.
+[docs/windows-test.md](docs/windows-test.md) is a step-by-step Windows test for Claude Code.
 
 ## Telegram
 

@@ -11,6 +11,8 @@
 config.json
 config.json.tmp
 config.json.before-*
+config.before-test.json
+windows-test-results.md
 *.db
 *.db-wal
 *.db-shm
