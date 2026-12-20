@@ -282,6 +282,7 @@ def cmd_status():
             "config": {k: cfg[k] for k in ("exchange", "quote_asset", "window_minutes",
                                            "alert_threshold_percent", "min_alert_interval_seconds",
                                            "min_quote_volume_24h", "alert_label")},
+            "warmup": scanner_core.warmup_note(cfg),
             "telegram": secrets_store.describe(), "log_file": log, "log_path": os.path.join(HERE, log)}
 
 
@@ -398,6 +399,11 @@ def _do(action):
         # Turning the scanner on means you want alerts, so a forgotten /off ends here.
         import scanner_core
         _remove(scanner_core.pause_file(_log_file(scanner_core.load_config())))
+    if action == "restart" and not _service()["running"]:
+        # Restarting would start it, but without what "on" also does (start at
+        # login or boot), and nothing would say so.
+        return _result(False, "The scanner is off, so there is nothing to restart. "
+                              "Use Turn on: that also makes it start by itself.")
     scope = _scope()
     at_login, login_problem = False, "no systemd here"
     if scope == "user-installable" and action in ("on", "start", "restart"):
@@ -428,7 +434,9 @@ def _do(action):
     done = {"start": "Started.", "stop": "Stopped.", "restart": "Restarted.",
             "on": "Turned on.", "off": "Turned off."}[action]
     if action in ("start", "on", "restart"):
-        done += " No alerts for about an hour while the window fills."
+        import scanner_core
+        note = scanner_core.warmup_note(scanner_core.load_config())
+        done += f" {note}" if note else ""
     if action == "on" and scope == "process" and not at_login:
         done += f" (It will not start again by itself after a reboot: {login_problem}.)"
     if action == "on" and (scope == "user" or at_login):

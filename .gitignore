@@ -28,4 +28,5 @@ __pycache__/
 # Personal: chat transcript with screenshots, and private backup copies
 *.docx
 archive/
+windows_test_results/
 *.tar.gz

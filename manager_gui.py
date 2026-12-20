@@ -330,6 +330,14 @@ class App:
         key = key or self.v_manage.get()
         return self.local if key == "local" else self.remote
 
+    def running(self, key=None):
+        r = self.state.get(key or self.v_manage.get()) or {}
+        return bool(r.get("ok") and r["service"]["running"])
+
+    def warmup(self, key=None):
+        r = self.state.get(key or self.v_manage.get()) or {}
+        return r.get("warmup", "No alerts for a while as its window fills.")
+
     def other(self, key):
         return "remote" if key == "local" else "local"
 
@@ -413,6 +421,7 @@ class App:
 
     def _render_status(self):
         r = self.state.get(self.v_manage.get())
+        self.btn_restart.state(["!disabled"] if self.running() else ["disabled"])
         if not r or not r.get("ok"):
             for w in (self.lbl_service, self.lbl_rule, self.lbl_host, self.lbl_tg):
                 w.config(text="-")
@@ -464,10 +473,10 @@ class App:
                            "Turn that one off, so you don't get every alert twice?")
             if stop_other is None:
                 return
-        note = ("\n\nA laptop only scans while it is awake; a Pi or always-on PC is better for 24/7."
+        note = ("A laptop only scans while it is awake; a Pi or always-on PC is better for 24/7."
                 if key == "local" else "")
-        if not messagebox.askyesno("Turn on", f"Turn the scanner on on {t.label}?\n\nNo alerts for about an hour "
-                                              f"while its window fills.{note}"):
+        if not messagebox.askyesno("Turn on", f"Turn the scanner on on {t.label}?\n\n"
+                                              "\n\n".join(p for p in (self.warmup(key), note) if p)):
             return
         self._switch(key, "on", stop_other)
 
@@ -491,8 +500,9 @@ class App:
         t = self.target()
         if not t:
             return
-        if not messagebox.askyesno("Restart", f"Restart the scanner on {t.label}?\n\n"
-                                              "No alerts for about an hour while its window fills."):
+        if not self.running():
+            return self.say("The scanner is off. Use Turn on, which also makes it start by itself.", ok=False)
+        if not messagebox.askyesno("Restart", f"Restart the scanner on {t.label}?\n\n{self.warmup()}"):
             return
         self.say("Restarting...")
         self._bg(lambda: t.admin("restart", timeout=120),
@@ -572,9 +582,11 @@ class App:
             self.say(r.get("message", ""), ok=r.get("ok", False))
             if "config" in r:
                 self.load_settings_form()
-            if r.get("changed") and messagebox.askyesno(
+            # Only offer it for a running scanner: restarting one that is off would
+            # start it without making it start at login.
+            if r.get("changed") and self.running() and messagebox.askyesno(
                     "Restart?", f"{r['message']}\n\nRestart the scanner on {t.label} now to use them?\n"
-                                "(No alerts for about an hour afterwards.)"):
+                                f"{self.warmup()}"):
                 self._bg(lambda: t.admin("restart", timeout=120),
                          lambda x: (self.say(x.get("message", ""), ok=x.get("ok", False)),
                                     self.refresh_all(quiet=True)))
@@ -601,8 +613,9 @@ class App:
             self.v_chat.set("")
             self.say(r["message"])
             self.refresh_all(quiet=True)
-            if messagebox.askyesno("Restart?", "Saved and encrypted.\n\nThe scanner reads these details when it "
-                                               "starts. Restart it now?\n(No alerts for about an hour afterwards.)"):
+            if self.running() and messagebox.askyesno(
+                    "Restart?", "Saved and encrypted.\n\nThe scanner reads these details when it "
+                                f"starts. Restart it now?\n{self.warmup()}"):
                 self._bg(lambda: t.admin("restart", timeout=120),
                          lambda x: (self.say(x.get("message", ""), ok=x.get("ok", False)),
                                     self.refresh_all(quiet=True)))

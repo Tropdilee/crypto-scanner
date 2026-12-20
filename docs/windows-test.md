@@ -202,3 +202,18 @@ you could not test.
 **Fixing problems:** only after the report, and only if the person agrees. Work on a new
 branch, add a test where possible, run both tests from step 2 again, and ask before pushing.
 The same code also runs on Linux and macOS, so don't break those.
+
+## Short retest after fixes
+
+For a PC that already passed the full test. Download the files again first, then
+`"1","n","n" | py install.py` (it keeps `config.json` and `.env`) and step 2.
+
+1. **Restart while off.** With the scanner off, **Restart scanner** must be greyed out.
+   Saving a setting must not ask to restart. Then `venv\Scripts\python scanner_admin.py
+   --role desktop restart` must refuse, and the scanner must stay off.
+2. **Warm-up text.** Set the time window to 30 minutes in Settings and click **Turn on**. The
+   question must say "about 27 minutes", not "about an hour". Put it back to 60 afterwards.
+3. **Telegram commands.** Step 6, item 5.
+4. **Internet outage** (optional). **Person:** turn Wi-Fi off for 3 minutes while the
+   scanner runs. **Pass:** one `Cannot connect` line, not a pair every 5 seconds, then
+   `Connection back after N failed attempts`.

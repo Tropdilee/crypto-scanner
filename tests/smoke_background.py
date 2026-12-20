@@ -66,10 +66,13 @@ def check_window():
         root.update()
         time.sleep(0.05)
     status, shown = app.state["local"], app.txt.get("1.0", "end").strip()
+    restart_usable = not app.btn_restart.instate(["disabled"])
     root.destroy()
     assert not failures, failures
     assert status and status["ok"] and status["service"]["running"], status
     assert shown, "the window shows no log"
+    assert restart_usable, "Restart must be usable while the scanner runs"
+    assert "about an hour" in status["warmup"], status.get("warmup")
     print("manager window: sees the running scanner and its log")
 
 

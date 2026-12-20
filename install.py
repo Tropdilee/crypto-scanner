@@ -287,8 +287,8 @@ def update():
     if not st.get("ok"):
         raise SystemExit(f"The device did not answer properly: {st.get('message')}")
     if st["service"]["running"]:
-        if ask_yes("  The scanner is running there. Restart it so it uses the new code? "
-                   "(no alerts for about an hour)"):
+        warmup = st.get("warmup") or "No alerts for a while after it."
+        if ask_yes(f"  The scanner is running there. Restart it so it uses the new code? ({warmup})"):
             say("  " + admin("--role headless restart", remote=(host, folder)).get("message", ""))
         else:
             say("  Not restarted: it keeps running the old code until its next restart.")

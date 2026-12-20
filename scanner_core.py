@@ -369,6 +369,20 @@ def save_config(config, config_file=CONFIG_FILE):
     os.replace(tmp, config_file)
 
 
+def warmup_note(config):
+    """How long a fresh start stays silent, from the real window, or '' if it doesn't."""
+    if not config["require_full_window"]:
+        return ""
+    minutes = config["window_minutes"] * 0.9          # the window counts as full at 90%
+    if minutes < 50:
+        span = f"about {max(1, round(minutes))} minute{'s' if round(minutes) > 1 else ''}"
+    elif minutes < 80:
+        span = "about an hour"
+    else:
+        span = f"about {round(minutes / 60)} hours"
+    return f"No alerts for {span} while the window fills."
+
+
 def pause_file(log_file):
     """Remembers /off across a restart; sits next to the log it belongs to."""
     return os.path.splitext(log_file)[0] + ".paused"
@@ -704,6 +718,9 @@ class Scanner:
         self.stop_event = threading.Event()
         self.ws = None
         self.ws_deadline = None
+        self.connected = False          # this connection attempt got through
+        self.failed_attempts = 0        # in a row; an outage is logged once, not every try
+        self.outage_started = None
         self.started = self.last_tick = time.monotonic()
         self.pause_file = pause_file(log_file)
         # None = alerts on, infinity = off until /on, else the time they resume.
@@ -1184,6 +1201,11 @@ class Scanner:
             self.logger.error(f"Processing error: {e}")
 
     def on_open(self, ws):
+        self.connected = True
+        if self.failed_attempts:
+            self.logger.info(f"Connection back after {self.failed_attempts} failed attempts "
+                             f"({self._format_duration(time.monotonic() - self.outage_started)})")
+            self.failed_attempts = 0
         self.ws_deadline = time.monotonic() + self.config["preemptive_reconnect_hours"] * 3600
         self.logger.info(f"Connected to the {self.exchange.name} WebSocket")
         self.subscribe(ws)
@@ -1209,10 +1231,25 @@ class Scanner:
             self.logger.error(f"Subscribing failed: {e}")
 
     def on_error(self, ws, error):
-        self.logger.error(f"WebSocket error: {error}")
+        if self.connected or not self.failed_attempts:
+            self.logger.error(f"WebSocket error: {error}")
 
     def on_close(self, ws, code=None, msg=None):
-        self.logger.warning(f"WebSocket closed: {code} {msg}")
+        if self.connected or not self.failed_attempts:
+            self.logger.warning(f"WebSocket closed: {code} {msg}")
+
+    def next_delay(self, delay):
+        """After a connection that worked, wait briefly; after each failed one, twice as long."""
+        if self.connected:
+            return self.config["reconnect_delay_seconds"]
+        self.failed_attempts += 1
+        if self.failed_attempts == 1:
+            self.outage_started = time.monotonic()
+            self.logger.warning(f"Cannot connect to {self.exchange.name}; retrying with growing waits "
+                                f"(up to {self.config['reconnect_delay_max_seconds']}s). "
+                                "Further failures are not logged until it is back.")
+            return delay
+        return min(delay * 2, self.config["reconnect_delay_max_seconds"])
 
     # ---------- lifecycle ----------
 
@@ -1275,6 +1312,7 @@ class Scanner:
 
         delay = self.config["reconnect_delay_seconds"]
         while not self.stop_event.is_set():
+            self.connected = False
             try:
                 self.ws = WebSocketApp(
                     self.exchange.ws_url,
@@ -1283,11 +1321,12 @@ class Scanner:
                     on_error=self.on_error,
                     on_close=self.on_close,
                 )
+                # A failed connection does not raise: run_forever reports it to
+                # on_error and returns. self.connected tells the two apart.
                 self.ws.run_forever(ping_interval=20, ping_timeout=10, sslopt=ws_ssl_options())
-                delay = self.config["reconnect_delay_seconds"]
             except Exception as e:
                 self.logger.error(f"Reconnecting after error: {e}")
-                delay = min(delay * 2, self.config["reconnect_delay_max_seconds"])
+            delay = self.next_delay(delay)
             if self.stop_event.wait(delay):
                 break
 

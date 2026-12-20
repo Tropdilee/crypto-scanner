@@ -319,6 +319,68 @@ def test_telegram_commands():
     stop(sc)
 
 
+def test_reconnect_backoff():
+    import threading
+    sc = make_scanner({"reconnect_delay_seconds": 5, "reconnect_delay_max_seconds": 60}, "backoff")
+    plan = ["fail"] * 7 + ["ok", "fail", "fail"]
+    waits, main = [], threading.current_thread()
+    real_wait = sc.stop_event.wait
+
+    def wait(seconds=None):
+        if threading.current_thread() is not main:
+            return real_wait(seconds)
+        waits.append(seconds)
+        return False
+
+    class FlakyApp:                     # behaves like WebSocketApp without a network
+        def __init__(self, url, on_open, on_message, on_error, on_close):
+            self.on_open, self.on_error, self.on_close = on_open, on_error, on_close
+
+        def run_forever(self, **k):
+            if plan.pop(0) == "ok":
+                self.on_open(self)
+            else:
+                self.on_error(self, OSError("getaddrinfo failed"))
+            self.on_close(self)
+            if not plan:
+                sc.stop_event.set()
+            return True                 # what run_forever returns after an error
+
+    sc.stop_event.wait, real = wait, C.WebSocketApp
+    C.WebSocketApp = FlakyApp
+    try:
+        sc.run()
+    finally:
+        C.WebSocketApp = real
+    assert waits == [5, 10, 20, 40, 60, 60, 60, 5, 5, 10], waits
+    log = open("backoff.log", encoding="utf-8").read()
+    assert log.count("getaddrinfo failed") == 2 and log.count("Cannot connect") == 2, log
+    assert "Connection back after 7 failed attempts" in log
+    ok("an outage waits longer after each failed attempt (up to 60s) and is logged once")
+
+
+def test_warmup_note():
+    note = lambda **c: C.warmup_note({**D, **c})
+    assert note() == "No alerts for about an hour while the window fills."
+    assert note(window_minutes=30) == "No alerts for about 27 minutes while the window fills."
+    assert note(window_minutes=1) == "No alerts for about 1 minute while the window fills."
+    assert note(window_minutes=240) == "No alerts for about 4 hours while the window fills."
+    assert note(require_full_window=False) == ""
+    ok("the warm-up message follows the real time window")
+
+
+def test_restart_when_off():
+    folder = _admin_copy("admin-restart")
+    for f in ("scanner_headless.py", "scanner_desktop.py", "desktop_notify.py"):
+        shutil.copy(os.path.join(PROJECT, f), folder)
+    os.environ["CRYPTO_SCANNER_UNIT"] = "crypto-scanner-test-restart.service"
+    os.environ["CRYPTO_SCANNER_LOGIN_NAME"] = "crypto-scanner-test-restart"
+    r = _admin(["--role", "headless", "restart"], folder=folder)
+    assert not r["ok"] and "Turn on" in r["message"] and not r["service"]["running"], r
+    assert not os.path.exists(os.path.join(folder, "scanner-headless.pid"))
+    ok("restart refuses a scanner that is off, instead of starting it half")
+
+
 def test_editor():
     import config_editor as E
     assert E.CHOICES["exchange"] == ("binance", "bitvavo")
