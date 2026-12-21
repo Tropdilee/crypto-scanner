@@ -14,9 +14,15 @@ both, managed from one window.
 
 ## Install
 
-```bash
-python3 install.py          # Windows: py install.py
-```
+| System | How |
+|---|---|
+| Windows | Double-click `install.bat` |
+| macOS | Double-click `install.command`. The first time, macOS may refuse a downloaded file: right-click it, choose **Open**, then **Open** |
+| Linux | `./install.sh` in a terminal |
+
+Each finds Python 3.9 or newer and runs `install.py`, or says how to get Python first. On
+Windows it can install Python for you. Python from the Microsoft Store does not work: it cannot
+make the scanner start at login. Already have Python? `python3 install.py` does the same.
 
 The installer asks where the scanner should run:
 
@@ -33,7 +39,7 @@ before anything else is installed, and it is safe to run again.
 Then use the manager window for everything day to day:
 
 ```bash
-./run_manager.sh            # Windows: double-click run_manager.bat
+./run_manager.sh            # Windows: run_manager.bat, macOS: run_manager.command (double-click)
 ```
 
 To update a remote device after changing the code:
@@ -170,6 +176,7 @@ price did afterwards. Fees, spread and slippage are not included.
 
 ```
 install.py               installer: this computer, a remote device, or both (--update)
+install.bat / .command / .sh   double-click installers: find Python, then run install.py
 manager_gui.py           the manager window (run_manager.sh opens it, run_manager.bat on Windows)
 
 scanner_core.py          all the scanning logic: exchanges, alert rule, database, Telegram

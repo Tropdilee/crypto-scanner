@@ -1,7 +1,8 @@
 """
 Crypto scanner installer.
 
-    python3 install.py          (Windows: py install.py)
+    double-click install.bat (Windows) or install.command (macOS), or run ./install.sh
+    python3 install.py          the same, without the Python check
     python3 install.py --update copy the latest code to your remote device
 
 
@@ -352,7 +353,8 @@ def main():
                                              ". Turn it on from the manager window."))
 
     step("Done")
-    gui = "run_manager.bat  (double-click it)" if IS_WINDOWS else "./run_manager.sh"
+    gui = ("run_manager.bat  (double-click it)" if IS_WINDOWS else
+           "run_manager.command  (double-click it)" if platform.system() == "Darwin" else "./run_manager.sh")
     say(f"  Open the manager window:  {gui}")
     say("  Settings, Telegram, on/off and the log are all there.")
     return 0
