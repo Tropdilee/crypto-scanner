@@ -556,7 +556,9 @@ if __name__ == "__main__":
             if name.startswith("test_") and callable(fn):
                 fn()
                 # Every test must leave the project folder alone.
-                assert os.getcwd() == WORKDIR, f"{name} left the temporary folder"
+                # realpath: on macOS the temp folder sits behind a symlink (/var -> /private/var).
+                assert os.path.realpath(os.getcwd()) == os.path.realpath(WORKDIR), \
+                    f"{name} left the temporary folder"
         print("\nALL TESTS PASSED")
     finally:
         os.chdir(PROJECT)
