@@ -378,7 +378,35 @@ def test_restart_when_off():
     r = _admin(["--role", "headless", "restart"], folder=folder)
     assert not r["ok"] and "Turn on" in r["message"] and not r["service"]["running"], r
     assert not os.path.exists(os.path.join(folder, "scanner-headless.pid"))
+    history = open(os.path.join(folder, "scanner-admin.log"), encoding="utf-8").read()
+    assert " headless restart FAILED running=False" in history, history
     ok("restart refuses a scanner that is off, instead of starting it half")
+
+
+def _import_admin():
+    """scanner_admin moves into its own folder when imported; come back to the temp folder."""
+    import scanner_admin
+    os.chdir(WORKDIR)
+    return scanner_admin
+
+
+def test_login_entry_missing():
+    A = _import_admin()
+    folder = _admin_copy("admin-history")
+    A.HERE, A.ROLE = folder, "desktop"
+    try:
+        assert A._last_change() is None
+        for action in ("on", "off", "on"):
+            A._record(action, True, {"running": True, "enabled": True})
+        A._record("off", False, {"running": True, "enabled": True})
+        A._record("start", True, {"running": True, "enabled": True})
+        A.ROLE = "headless"
+        A._record("off", True, {"running": False, "enabled": False})
+        A.ROLE = "desktop"
+        assert A._last_change() == "on", "failed attempts, starts and other roles don't count"
+    finally:
+        A.HERE, A.ROLE = PROJECT, "headless"
+    ok("on/off history: the window can tell a removed login entry from one never added")
 
 
 def test_editor():
@@ -458,11 +486,12 @@ def test_admin_settings():
     assert set(r["rejected"]) == {"window_minutes", "exchange"} and "kept 30" in r["rejected"]["window_minutes"]
     g = _admin(["get-config"], folder=folder)
     assert g["ok"] and len(g["fields"]) >= 25 and "exchange" in g["choices"]
+    assert r["warmup"] == "No alerts for about 27 minutes while the window fills.", r["warmup"]
     ok("settings: refused values keep their current value; the window gets the full form")
 
 
 def test_admin_unit_ownership():
-    import scanner_admin
+    scanner_admin = _import_admin()
     folder = _admin_copy("admin-unit")
     unit = os.path.join(WORKDIR, "u.service")
     with open(unit, "w") as f:
@@ -526,6 +555,8 @@ if __name__ == "__main__":
         for name, fn in list(globals().items()):
             if name.startswith("test_") and callable(fn):
                 fn()
+                # Every test must leave the project folder alone.
+                assert os.getcwd() == WORKDIR, f"{name} left the temporary folder"
         print("\nALL TESTS PASSED")
     finally:
         os.chdir(PROJECT)

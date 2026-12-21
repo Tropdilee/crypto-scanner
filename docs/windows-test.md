@@ -179,6 +179,10 @@ this session.
 Ask whether the scanner should stay on here. If not, turn it off in the manager window and
 check that the login entry is gone.
 
+If the login entry is ever missing while the scanner runs (the window then says so in
+orange), copy the last lines of `scanner-admin.log` into the report. It lists every on, off,
+start and stop with the time: no `off` there means something outside the scanner removed it.
+
 ## Report
 
 Keep the results in `windows-test-results.md` in the project folder. Git ignores that

@@ -405,6 +405,8 @@ class App:
             boot = {"system": "starts at boot", "user": "starts at login"}.get(
                 s["scope"], "starts at login" if s.get("enabled") else "won't restart by itself")
             text, colour = f"● on  ({boot})", GREEN
+            if s.get("login_missing"):
+                text, colour = "● on, but it will NOT start at login: Turn off and on again", ORANGE
             if s.get("paused"):
                 text, colour = "● on, alerts paused with /off in Telegram", ORANGE
         else:
@@ -475,8 +477,9 @@ class App:
                 return
         note = ("A laptop only scans while it is awake; a Pi or always-on PC is better for 24/7."
                 if key == "local" else "")
-        if not messagebox.askyesno("Turn on", f"Turn the scanner on on {t.label}?\n\n"
-                                              "\n\n".join(p for p in (self.warmup(key), note) if p)):
+        # Joined explicitly: two strings side by side would silently become one.
+        question = "\n\n".join(p for p in (f"Turn the scanner on on {t.label}?", self.warmup(key), note) if p)
+        if not messagebox.askyesno("Turn on", question):
             return
         self._switch(key, "on", stop_other)
 
@@ -582,6 +585,9 @@ class App:
             self.say(r.get("message", ""), ok=r.get("ok", False))
             if "config" in r:
                 self.load_settings_form()
+            if r.get("warmup") is not None and self.state.get(t.key):
+                # The last status still describes the old window; the device sent the new text.
+                self.state[t.key]["warmup"] = r["warmup"]
             # Only offer it for a running scanner: restarting one that is off would
             # start it without making it start at login.
             if r.get("changed") and self.running() and messagebox.askyesno(

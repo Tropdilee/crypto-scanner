@@ -224,6 +224,9 @@ def _service():
         info["pid"] = _proc_pid()
         info["running"] = info["pid"] is not None
         info["enabled"] = platform_support.login_enabled(_admin_script())
+        # "on" adds the login entry; running without it means something removed it.
+        info["login_missing"] = (info["running"] and not info["enabled"]
+                                 and platform_support.login_supported() and _last_change() == "on")
     if info["pid"] and IS_MAC:
         info["rss_mb"] = platform_support.mac_rss_mb(info["pid"])
     elif info["pid"]:
@@ -336,7 +339,7 @@ def cmd_set_config():
         msg += f" Refused {len(rejected)}: " + "; ".join(f"{k}: {v}" for k, v in rejected.items())
     if changed:
         msg += " Restart the scanner to use them."
-    return {"ok": not rejected, "config": new, "changed": changed, "rejected": rejected, "message": msg}
+    return {"ok": not rejected, "config": new, "warmup": scanner_core.warmup_note(new), "changed": changed, "rejected": rejected, "message": msg}
 
 
 def _read_stdin_json():
@@ -387,6 +390,43 @@ def _install_user_unit():
     with open(_user_unit_path(), "w", encoding="utf-8") as f:
         f.write(unit)
     return _run(["systemctl", "--user", "daemon-reload"])[0] == 0
+
+
+def _history_file():
+    return os.path.join(HERE, "scanner-admin.log")
+
+
+def _record(action, ok, info):
+    """
+    One line per start, stop, on or off, so a change nobody remembers making can be
+    traced: if the login entry is gone without an 'off' here, something else removed it.
+    """
+    line = (f"{time.strftime('%Y-%m-%d %H:%M:%S')} {ROLE} {action} {'ok' if ok else 'FAILED'} "
+            f"running={info['running']} at_login={info['enabled']} pid={os.getpid()} parent={os.getppid()}\n")
+    try:
+        if os.path.getsize(_history_file()) > 200_000:
+            os.replace(_history_file(), _history_file() + ".old")
+    except OSError:
+        pass
+    try:
+        with open(_history_file(), "a", encoding="utf-8") as f:
+            f.write(line)
+    except OSError:
+        pass
+
+
+def _last_change():
+    """The last on/off that worked for this role, from the history."""
+    try:
+        with open(_history_file(), encoding="utf-8") as f:
+            lines = f.read().splitlines()[-200:]
+    except OSError:
+        return None
+    for line in reversed(lines):
+        parts = line.split()
+        if len(parts) > 4 and parts[2] == ROLE and parts[3] in ("on", "off") and parts[4] == "ok":
+            return parts[3]
+    return None
 
 
 def _result(ok, message):
@@ -444,11 +484,18 @@ def _do(action):
     return _result(True, done)
 
 
+def _do_recorded(action):
+    result = _do(action)
+    _record(action, result["ok"], result["service"])
+    return result
+
+
 COMMANDS = {"status": cmd_status, "get-config": cmd_get_config, "set-config": cmd_set_config,
             "set-telegram": cmd_set_telegram, "encrypt-existing": cmd_encrypt_existing,
             "test-telegram": cmd_test_telegram,
-            "start": lambda: _do("start"), "stop": lambda: _do("stop"),
-            "restart": lambda: _do("restart"), "on": lambda: _do("on"), "off": lambda: _do("off")}
+            "start": lambda: _do_recorded("start"), "stop": lambda: _do_recorded("stop"),
+            "restart": lambda: _do_recorded("restart"), "on": lambda: _do_recorded("on"),
+            "off": lambda: _do_recorded("off")}
 
 
 def main(argv=None):

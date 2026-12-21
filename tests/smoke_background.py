@@ -73,6 +73,7 @@ def check_window():
     assert shown, "the window shows no log"
     assert restart_usable, "Restart must be usable while the scanner runs"
     assert "about an hour" in status["warmup"], status.get("warmup")
+    assert not status["service"]["login_missing"], status
     print("manager window: sees the running scanner and its log")
 
 
@@ -103,6 +104,9 @@ def main():
         assert time.time() - began < 25 and log_text().count("Scanner stopped") == 2, log_text()
         left = [n for n in os.listdir(FOLDER) if n.endswith((".pid", ".stop"))]
         assert not left, left
+        with open(os.path.join(FOLDER, "scanner-admin.log"), encoding="utf-8") as f:
+            history = [line.split()[3] for line in f]
+        assert history == ["on", "start", "restart", "off"], history
         print("\nBACKGROUND CHECK PASSED")
     except BaseException:
         print("--- scanner log ---\n" + log_text())
