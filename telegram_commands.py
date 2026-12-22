@@ -5,6 +5,11 @@ Control the scanner from Telegram.
     /off           pause alerts;  /off 10  pauses them for 10 minutes
     /on            alerts on again
     /set 15        alert at a rise of 15%
+    /follow BTC    alert sooner, and include it in the daily overview; /unfollow BTC
+    /ignore BTC    no more alerts for it; /unignore BTC
+    /lists         both lists
+
+Alerts carry Follow and Ignore buttons that do the same.
 
 Only messages from the configured chat are obeyed; anything else is ignored
 without an answer. In a group chat that means every member can use them.
@@ -23,6 +28,12 @@ import time
 
 import requests
 
+from trend import clean_coins
+
+# command -> (which list, add to it or take off it)
+LIST_VERBS = {"follow": ("follow", True), "unfollow": ("follow", False),
+              "ignore": ("ignore", True), "unignore": ("ignore", False)}
+
 POLL_SECONDS = 25
 # Commands sent while the scanner was off are not carried out long afterwards.
 MAX_AGE_SECONDS = 300
@@ -31,7 +42,10 @@ MAX_PAUSE_MINUTES = 7 * 24 * 60
 HELP = ("/status - is it working, and with which settings\n"
         "/off - pause alerts (/off 10 = for 10 minutes)\n"
         "/on - alerts on again\n"
-        "/set 15 - alert at a rise of 15%")
+        "/set 15 - alert at a rise of 15%\n"
+        "/follow BTC, /unfollow BTC - alert sooner, and a daily overview\n"
+        "/ignore BTC, /unignore BTC - no alerts for this coin\n"
+        "/lists - the coins you follow and ignore")
 
 
 def hide_token(text):
@@ -85,7 +99,7 @@ class CommandListener(threading.Thread):
 
     def poll(self):
         """One round of waiting for messages. -> seconds to wait after it, None to give up."""
-        params = {"timeout": self.poll_seconds(), "allowed_updates": '["message"]'}
+        params = {"timeout": self.poll_seconds(), "allowed_updates": '["message","callback_query"]'}
         if self.offset is not None:
             params["offset"] = self.offset
         r = self.session.get(f"{self.api}/getUpdates", params=params, timeout=POLL_SECONDS + 10)
@@ -105,7 +119,10 @@ class CommandListener(threading.Thread):
         for update in r.json().get("result", []):
             self.offset = update["update_id"] + 1
             try:
-                self.handle(update.get("message") or {})
+                if "callback_query" in update:
+                    self.handle_button(update["callback_query"])
+                else:
+                    self.handle(update.get("message") or {})
             except Exception as e:
                 self.logger.error(f"Telegram command failed: {hide_token(e)}")
         return 0
@@ -138,9 +155,62 @@ class CommandListener(threading.Thread):
             return
         command, args = words[0].split("@")[0].lower(), words[1:]
         action = {"/status": self.do_status, "/on": self.do_on,
-                  "/off": self.do_off, "/set": self.do_set}.get(command)
+                  "/off": self.do_off, "/set": self.do_set, "/lists": self.do_lists,
+                  **{f"/{verb}": (lambda a, v=verb: self.do_list(v, a)) for verb in LIST_VERBS}}.get(command)
         self.logger.info(f"Telegram command: {command if action else 'unknown or help'}")
         self.reply(action(args) if action else HELP)
+
+    def handle_button(self, query):
+        """A press on Follow or Ignore under an alert."""
+        if str(((query.get("message") or {}).get("chat") or {}).get("id")) != self.chat_id:
+            return
+        verb, _, coin = (query.get("data") or "").partition(" ")
+        if verb not in LIST_VERBS or not coin:
+            return
+        self.logger.info(f"Telegram button: {verb}")
+        text = self.do_list(verb, [coin])
+        try:
+            # Ends the waiting animation on the button.
+            self.session.post(f"{self.api}/answerCallbackQuery", timeout=15,
+                              json={"callback_query_id": query.get("id")})
+        except requests.RequestException as e:
+            self.logger.warning(f"Telegram button: {hide_token(e)}")
+        self.reply(text)
+
+    def do_lists(self, args):
+        config = self.scanner.config
+        return (f"Following: {', '.join(config['follow']) or 'none'}\n"
+                f"Ignoring: {', '.join(config['ignore']) or 'none'}")
+
+    def do_list(self, verb, args):
+        name, adding = LIST_VERBS[verb]
+        config = self.scanner.config
+        coins, bad = clean_coins(args, config["quote_asset"])
+        if not coins and not bad:
+            return f"{self.do_lists(args)}\nFor example: /{verb} BTC"
+        known = self.scanner.coins()
+        if adding:
+            bad += [c for c in coins if known and c not in known]
+            if bad:
+                return (f"Not changed: {', '.join(bad)} is not traded in {config['quote_asset']} "
+                        f"on {self.scanner.exchange.name.capitalize()}.")
+        else:
+            coins = [c for c in coins if c in config[name]]
+            if not coins:
+                return f"Not on the {name} list.\n{self.do_lists(args)}"
+        try:
+            self.scanner.edit_list(name, add=coins if adding else (), remove=() if adding else coins)
+        except (OSError, ValueError) as e:
+            return f"Not changed: {e}"
+        names = ", ".join(coins)
+        if not adding:
+            return f"{names}: off the {name} list, normal alerts again."
+        if name == "ignore":
+            return f"{names}: no more alerts. Undo with /unignore {coins[0]}"
+        at = config["follow_summary_time"]
+        return (f"{names}: alerts from +{self.scanner.follow_threshold():g}%"
+                + (f", and in the daily overview at {at}" if at != "off" else "")
+                + f". Undo with /unfollow {coins[0]}")
 
     def do_status(self, args):
         return self.scanner.status_text()

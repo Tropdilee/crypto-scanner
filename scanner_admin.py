@@ -10,6 +10,7 @@ Commands:
     status              is it running, at boot, memory, settings summary, Telegram
     get-config          current settings plus the form description for the window
     set-config          stdin {"changes": {...}}; invalid values are refused one by one
+    edit-list           stdin {"list": "follow"|"ignore", "add": [...], "remove": [...]}
     set-telegram        stdin {"token": "...", "chat_id": "..."}; stored encrypted
     encrypt-existing    convert a plain .env
     test-telegram       send a test message
@@ -286,6 +287,9 @@ def cmd_status():
                                            "alert_threshold_percent", "min_alert_interval_seconds",
                                            "min_quote_volume_24h", "alert_label")},
             "warmup": scanner_core.warmup_note(cfg),
+            "lists": {"follow": cfg["follow"], "ignore": cfg["ignore"]},
+            "follow": {"threshold": min(cfg["alert_threshold_percent"], cfg["follow_threshold_percent"]),
+                       "at": cfg["follow_summary_time"]},
             "telegram": secrets_store.describe(), "log_file": log, "log_path": os.path.join(HERE, log)}
 
 
@@ -337,9 +341,48 @@ def cmd_set_config():
     msg = (f"Saved {len(changed)} change(s)." if changed else "Nothing changed.")
     if rejected:
         msg += f" Refused {len(rejected)}: " + "; ".join(f"{k}: {v}" for k, v in rejected.items())
+    restart = any(k not in scanner_core.LIVE_KEYS for k in changed)
     if changed:
-        msg += " Restart the scanner to use them."
-    return {"ok": not rejected, "config": new, "warmup": scanner_core.warmup_note(new), "changed": changed, "rejected": rejected, "message": msg}
+        msg += (" Restart the scanner to use them." if restart else
+                " A running scanner uses them within a few seconds.")
+    return {"ok": not rejected, "config": new, "warmup": scanner_core.warmup_note(new), "changed": changed,
+            "restart_needed": restart, "rejected": rejected, "message": msg}
+
+
+def _known_coins(cfg):
+    """Coins traded on the exchange now, or None if it does not answer."""
+    import requests
+    import scanner_core
+    exchange = scanner_core.EXCHANGES[cfg["exchange"]]()
+    try:
+        url, params = exchange.markets_request()
+        r = requests.get(url, params=params, timeout=10)
+        r.raise_for_status()
+        return {scanner_core.base_coin(m, cfg["quote_asset"])
+                for m in exchange.parse_markets(r.json(), cfg["quote_asset"])}
+    except Exception:
+        return None
+
+
+def cmd_edit_list():
+    import scanner_core
+    data = _read_stdin_json()
+    name, add, remove = data.get("list"), data.get("add") or [], data.get("remove") or []
+    note = ""
+    if add:
+        cfg = scanner_core.load_config()
+        add, bad = scanner_core.clean_coins(add, cfg["quote_asset"])
+        known = _known_coins(cfg) if add else None
+        if known is None and add:
+            note = " (Could not check the name: the exchange did not answer.)"
+        bad += [c for c in add if known is not None and c not in known]
+        if bad or not add:
+            return {"ok": False, "message": f"Not added: {', '.join(bad) or 'nothing typed'} is not traded in "
+                                            f"{cfg['quote_asset']} on {cfg['exchange'].capitalize()}."}
+    new = scanner_core.change_list(name, add, remove)
+    done = f"Added {', '.join(add)}." if add else f"Removed {', '.join(remove)}."
+    return {"ok": True, "lists": {"follow": new["follow"], "ignore": new["ignore"]},
+            "message": f"{done} A running scanner uses it within a few seconds.{note}"}
 
 
 def _read_stdin_json():
@@ -491,6 +534,7 @@ def _do_recorded(action):
 
 
 COMMANDS = {"status": cmd_status, "get-config": cmd_get_config, "set-config": cmd_set_config,
+            "edit-list": cmd_edit_list,
             "set-telegram": cmd_set_telegram, "encrypt-existing": cmd_encrypt_existing,
             "test-telegram": cmd_test_telegram,
             "start": lambda: _do_recorded("start"), "stop": lambda: _do_recorded("stop"),

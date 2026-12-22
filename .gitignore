@@ -9,6 +9,7 @@
 *.pid
 *.stop
 *.paused
+*.overview
 config.json
 config.json.tmp
 config.json.before-*

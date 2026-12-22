@@ -219,6 +219,9 @@ class App:
         self._build_overview(ttk.Frame(self.tabs))
         self._build_settings(ttk.Frame(self.tabs))
         self._build_telegram(ttk.Frame(self.tabs))
+        self.list_box, self.list_entry, self.list_info = {}, {}, {}
+        self._build_list(ttk.Frame(self.tabs), "follow", "Follow")
+        self._build_list(ttk.Frame(self.tabs), "ignore", "Ignore")
         self.tabs.bind("<<NotebookTabChanged>>", self.on_tab)
 
         self.lbl_msg = ttk.Label(self.root, text="", anchor="w")
@@ -300,6 +303,29 @@ class App:
             "Get a token from @BotFather, and your chat id from @userinfobot (or test_telegram.py).\n"
             "Send your bot a message first, then 'Send test message' checks both.")
                   ).grid(row=4, column=0, columnspan=3, sticky="w", padx=8, pady=(10, 0))
+
+    def _build_list(self, f, name, title):
+        """The Follow and Ignore tabs: same layout, different list."""
+        self.tabs.add(f, text=title)
+        self.list_info[name] = ttk.Label(f, text="", foreground=GREY, justify="left")
+        self.list_info[name].pack(anchor="w", padx=8, pady=(10, 6))
+        row = ttk.Frame(f)
+        row.pack(fill="x", padx=8)
+        ttk.Label(row, text="Coin, for example BTC").pack(side="left")
+        self.list_entry[name] = tk.StringVar()
+        entry = ttk.Entry(row, textvariable=self.list_entry[name], width=18)
+        entry.pack(side="left", padx=6)
+        entry.bind("<Return>", lambda e: self.add_coins(name))
+        ttk.Button(row, text="Add", command=lambda: self.add_coins(name)).pack(side="left")
+        ttk.Button(row, text="Remove selected", command=lambda: self.remove_coins(name)).pack(side="right")
+        frame = ttk.Frame(f)
+        frame.pack(fill="both", expand=True, padx=8, pady=8)
+        box = tk.Listbox(frame, selectmode="extended", activestyle="none", font="TkFixedFont")
+        bar = ttk.Scrollbar(frame, orient="vertical", command=box.yview)
+        box.configure(yscrollcommand=bar.set)
+        box.pack(side="left", fill="both", expand=True)
+        bar.pack(side="right", fill="y")
+        self.list_box[name] = box
 
     # ----------------------------------------------------------- plumbing
 
@@ -425,6 +451,7 @@ class App:
     def _render_status(self):
         r = self.state.get(self.v_manage.get())
         self.btn_restart.state(["!disabled"] if self.running() else ["disabled"])
+        self._render_lists()
         if not r or not r.get("ok"):
             for w in (self.lbl_service, self.lbl_rule, self.lbl_host, self.lbl_tg):
                 w.config(text="-")
@@ -512,11 +539,69 @@ class App:
         self._bg(lambda: t.admin("restart", timeout=120),
                  lambda r: (self.say(r.get("message", ""), ok=r.get("ok", False)), self.refresh_all(quiet=True)))
 
+    # --------------------------------------------------- follow and ignore
+
+    def _render_lists(self):
+        r = self.state.get(self.v_manage.get()) or {}
+        lists = r.get("lists")
+        for name, box in self.list_box.items():
+            coins = lists[name] if lists else []
+            if list(box.get(0, "end")) != coins:           # leave a selection alone if nothing changed
+                box.delete(0, "end")
+                for coin in coins:
+                    box.insert("end", coin)
+        if not r.get("ok"):
+            follow = ignore = "-"
+        elif not lists:
+            follow = ignore = "This device runs an older version: update it first (install.py --update)."
+        else:
+            f = r["follow"]
+            follow = (f"Alerts for these coins start at +{f['threshold']:g}%, also in quiet markets.\n"
+                      + ("The daily overview is off." if f["at"] == "off" else
+                         f"A daily overview arrives in Telegram at {f['at']}.")
+                      + " Change both in Settings.")
+            ignore = "These coins never give an alert."
+        self.list_info["follow"].config(text=follow)
+        self.list_info["ignore"].config(text=ignore)
+
+    def add_coins(self, name):
+        coins = self.list_entry[name].get().replace(",", " ").split()
+        if not coins:
+            return self.say("Type a coin first, for example BTC.", ok=False)
+        self._edit_list(name, {"list": name, "add": coins})
+
+    def remove_coins(self, name):
+        box = self.list_box[name]
+        coins = [box.get(i) for i in box.curselection()]
+        if not coins:
+            return self.say("Select one or more coins in the list first.", ok=False)
+        self._edit_list(name, {"list": name, "remove": coins})
+
+    def _edit_list(self, name, payload):
+        t = self.target()
+        if not t:
+            return
+        self.say(f"Saving on {t.label}...")
+
+        def done(r):
+            self.say(r.get("message", ""), ok=r.get("ok", False))
+            if r.get("ok"):
+                if "add" in payload:
+                    self.list_entry[name].set("")
+                if self.state.get(t.key):
+                    self.state[t.key]["lists"] = r["lists"]
+                self._render_lists()
+
+        self._bg(lambda p=payload: t.admin("edit-list", p), done)
+
     # ------------------------------------------------------------ settings
 
     def on_tab(self, _event=None):
-        if self.tabs.index(self.tabs.select()) == 1 and not self.form_config:
+        tab = self.tabs.index(self.tabs.select())
+        if tab == 1 and not self.form_config:
             self.load_settings_form()
+        elif tab in (3, 4):
+            self.refresh_all(quiet=True)        # the lists can also change from Telegram
 
     def load_settings_form(self):
         t = self.target()
@@ -591,7 +676,7 @@ class App:
                 self.state[t.key]["warmup"] = r["warmup"]
             # Only offer it for a running scanner: restarting one that is off would
             # start it without making it start at login.
-            if r.get("changed") and self.running() and messagebox.askyesno(
+            if r.get("changed") and r.get("restart_needed", True) and self.running() and messagebox.askyesno(
                     "Restart?", f"{r['message']}\n\nRestart the scanner on {t.label} now to use them?\n"
                                 f"{self.warmup()}"):
                 self._bg(lambda: t.admin("restart", timeout=120),

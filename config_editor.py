@@ -24,6 +24,7 @@ FIELDS = [
     ("quote_asset", "Quote asset (EUR on Bitvavo, USDC on Binance)", "text"),
     ("alert_label", "Label in front of alerts, eg PI or DESKTOP ('-' to clear)", "label"),
     ("alert_threshold_percent", "Rise in % that triggers an alert", "float"),
+    ("follow_threshold_percent", "Rise in % that triggers an alert for coins you follow", "float"),
     ("window_minutes", "Time window in minutes", "int"),
     ("baseline_mode", "Compare against 'lowest' (lowest in window) or 'oldest'", "choice"),
     ("require_full_window", "Only alert once the window is full? yes/no", "bool"),
@@ -36,7 +37,9 @@ FIELDS = [
     ("snapshot_retention_days", "Keep snapshots for X days (0 = never prune)", "int"),
     ("notify_on_start", "Send a message when the scanner starts? yes/no", "bool"),
     ("enable_telegram_alert", "Telegram alerts on? yes/no", "bool"),
-    ("telegram_commands", "Listen to /status, /on, /off and /set in Telegram? yes/no", "bool"),
+    ("telegram_commands", "Listen to commands and buttons in Telegram? yes/no", "bool"),
+    ("alert_trend", "Add the coin's 7-day trend to each alert? yes/no", "bool"),
+    ("follow_summary_time", "Daily overview of coins you follow at (HH:MM, or off)", "time"),
     ("enable_popup", "Desktop popups on? (desktop version only) yes/no", "bool"),
     ("enable_sound", "Sound on alert? (desktop version only) yes/no", "bool"),
     ("popup_test_on_start", "Test popup at startup? yes/no", "bool"),
@@ -146,6 +149,14 @@ def ask(key, prompt, kind, current):
             value = raw.upper()
             if len(value) > 12 or not value.replace(" ", "").replace("-", "").isalnum():
                 print("  Use up to 12 letters, digits, spaces or dashes, or '-' to clear.")
+                continue
+            return value
+
+        if kind == "time":
+            value = sanitize_config({key: raw})[key]
+            # An invalid time falls back to the default, so compare what was typed.
+            if value != "off" and value.replace(":", "") != raw.replace(":", "").replace(".", "").zfill(4):
+                print("  Use hours and minutes, for example 09:00, or off.")
                 continue
             return value
 

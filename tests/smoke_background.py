@@ -67,6 +67,17 @@ def check_window():
         time.sleep(0.05)
     status, shown = app.state["local"], app.txt.get("1.0", "end").strip()
     restart_usable = not app.btn_restart.instate(["disabled"])
+    # The Follow and Ignore tabs, through the real helper and the real market list.
+    shown_coins = lambda name: list(app.list_box[name].get(0, "end"))
+    for name in ("follow", "ignore"):
+        app.list_entry[name].set("btc")
+        app.add_coins(name)
+        end = time.time() + 30
+        while time.time() < end and shown_coins(name) != ["BTC"]:
+            root.update()
+            time.sleep(0.05)
+        assert shown_coins(name) == ["BTC"], (name, app.lbl_msg.cget("text"))
+    assert shown_coins("follow") == [], "ignoring a followed coin must take it off the follow list"
     root.destroy()
     assert not failures, failures
     assert status and status["ok"] and status["service"]["running"], status

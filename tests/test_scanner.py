@@ -34,7 +34,7 @@ def ok(msg):
 
 def make_scanner(cfg, name, sinks=None, label="PI"):
     base = {"log_to_console": False, "enable_telegram_alert": False,
-            "notify_on_start": False, "store_every_seconds": 86400}
+            "notify_on_start": False, "alert_trend": False, "store_every_seconds": 86400}
     base.update(cfg)
     with open("config.json", "w") as f:
         json.dump(base, f)
@@ -409,6 +409,194 @@ def test_login_entry_missing():
     ok("on/off history: the window can tell a removed login entry from one never added")
 
 
+def _days(*closes, start=0):
+    """Daily candles from old to new; the last one is today (day 100)."""
+    import trend as T
+    first = 100 - len(closes) + 1
+    return [((first + i) * T.DAY_MS, c, c) for i, c in enumerate(closes) if c is not None], 100 * T.DAY_MS + 5
+
+
+def test_trend():
+    import trend as T
+    rows, now = _days(10, 10, 11, 12, 11, 12, 13, 14, 20)
+    info = T.analyse(rows, 20.0, now)
+    assert info["label"] == "rising" and round(info["change"]) == 40 and info["up"] == 5, info
+    assert T.trend_lines(info) == ["7 days before today: rising, +40.0%, 5 of 7 days up", "8 days: new high"]
+    flat, now = _days(10, 10, 10, 10, 10, 10, 10, 10, 12)
+    assert T.analyse(flat, 12.0, now)["label"] == "sideways", "today's jump must not count as a trend"
+    down, now = _days(20, 19, 18, 17, 16, 15, 14, 13, 15)
+    info = T.analyse(list(reversed(down)), 15.0, now)
+    assert info["label"] == "falling" and T.trend_lines(info)[1] == "8 days: 25% below the high", info
+    ok("trend: rising, falling and sideways, without counting today's jump")
+
+    gap, now = _days(10, None, None, 11, None, None, None, 12, 13)
+    info = T.analyse(gap, 13.0, now)
+    assert info["days"] == 8 and round(info["change"]) == 20 and info["up"] == 2, info
+    stale, now = _days(10, 10, 10, 10, 10, 10, 10, 9, None)
+    assert T.analyse(stale, None, now)["price"] == 9
+    new, now = _days(1, 2, 3)
+    assert "too new" in T.trend_lines(T.analyse(new, 3.0, now))[0]
+    first_day, now = _days(5)
+    assert T.trend_lines(T.analyse(first_day, 5.0, now)) == ["Trend: too new, about 0 full days of prices"]
+    assert T.analyse([], 1.0) is None
+    assert T.overview_line("ABC", None, "EUR") == "ABC: no prices available"
+    assert C.BitvavoAdapter().parse_daily_candles([[5, "1", "3", "1", "2", "9"]]) == [(5, 3.0, 2.0)]
+    ok("trend: days without trades, new coins and missing prices")
+
+
+def test_lists():
+    import trend as T
+    assert [T.base_coin(s, "EUR") for s in ("btc-eur", "BTC", "EUR", "BTCEUR")] == ["BTC", "BTC", "EUR", "BTC"]
+    c = C.sanitize_config({"follow": ["xrp", "BTC-EUR", "BTC", "$$"], "ignore": "ADA, btc", "follow_summary_time": "8:05"})
+    assert c["follow"] == ["XRP"] and c["ignore"] == ["ADA", "BTC"] and c["follow_summary_time"] == "08:05", c
+    assert C.sanitize_config({"follow": 5, "follow_summary_time": "25:00"})["follow"] == []
+    assert C.sanitize_config({"follow_summary_time": "25:00"})["follow_summary_time"] == "09:00"
+    assert C.sanitize_config({"follow_summary_time": "OFF"})["follow_summary_time"] == "off"
+    assert D["follow"] == [] and D["ignore"] == []
+
+    Collect.got = []
+    sc = make_scanner({"window_minutes": 5, "min_alert_interval_seconds": 0, "alert_threshold_percent": 15,
+                       "follow_threshold_percent": 8, "min_quote_volume_24h": 1000}, "lists", sinks=[Collect])
+    sc.tracked_symbols = {"AAA-EUR"}
+
+    def jump(percent, volume="1e9"):
+        Collect.got = []
+        sc.price_history.clear()
+        sc.last_alert_ts.clear()
+        sc.rate_limiter.events.clear()
+        for i in range(0, 400, 10):
+            tick(sc, "AAA-EUR", 1.0, i)
+        t = T0 + timedelta(seconds=410)
+        sc.process_ticker({"symbol": "AAA-EUR", "price": str(1 + percent / 100), "quote_volume": volume,
+                           "event_time_ms": int(t.timestamp() * 1000)})
+        time.sleep(0.2)
+        return len(Collect.got)
+
+    assert jump(10) == 0 and jump(16) == 1 and jump(16, "5") == 0
+    sc.edit_list("follow", add=["AAA"])
+    assert jump(10) == 1 and "You follow AAA (alerts from +8%)" in Collect.got[0]["text"]
+    assert jump(10, "5") == 1 and jump(7) == 0
+    sc.edit_list("ignore", add=["AAA"])
+    assert sc.config["follow"] == [] and jump(50) == 0
+    sc.edit_list("ignore", remove=["AAA"])
+    assert jump(10) == 0 and jump(16) == 1
+    ok("follow alerts sooner, ignore never, and a coin is only ever on one list")
+
+    C.change_list("ignore", add=["AAA"])                       # as the manager window does
+    os.utime("config.json", (1, 1))                            # surely another time stamp
+    sc.reload_lists()
+    assert sc.config["ignore"] == ["AAA"] and jump(50) == 0
+    with open("config.json", "w") as f:
+        f.write("{ half a fi")
+    sc.reload_lists()
+    assert sc.config["ignore"] == ["AAA"]
+    assert "could not be saved" in sc.set_threshold(9), "a broken file must not be replaced by the defaults"
+    assert open("config.json").read() == "{ half a fi"
+    ok("lists changed elsewhere are used without a restart; a broken config.json is left alone")
+    stop(sc)
+
+
+def test_trend_relay():
+    import trend as T
+    Collect.got = []
+    sc = make_scanner({"alert_trend": True}, "relay", sinks=[Collect])
+    rows, now = _days(10, 10, 11, 12, 11, 12, 13, 14, 20)
+
+    class Net:
+        calls = 0
+
+        def get(self, url, params=None, timeout=None):
+            Net.calls += 1
+            assert url.endswith("/AAA-EUR/candles") and params["interval"] == "1d" and timeout <= 5
+            raise OSError("exchange is down")
+
+    sc.relay.reader.session = Net()
+    began = time.monotonic()
+    for _ in range(3):
+        sc.emit_alert("AAA-EUR", datetime.now(timezone.utc), 1.0, 1.2, 20.0, 1e6)
+    assert time.monotonic() - began < 0.2, "the price feed must not wait for the trend"
+    time.sleep(1)
+    assert len(Collect.got) == 3 and "days" not in Collect.got[0]["text"] and Net.calls == 1
+    ok("trend: when the exchange is down, alerts still arrive, without waiting each time")
+
+    sc.relay.reader.read = lambda symbol, price=None: T.analyse(rows, price, now)
+    time.sleep(2.2)                                            # the alerts above reach the database
+    Collect.got = []
+    sc.emit_alert("AAA-EUR", datetime.now(timezone.utc), 1.0, 20.0, 20.0, 1e6)
+    time.sleep(0.7)
+    text = Collect.got[0]["text"]
+    assert "7 days before today: rising, +40.0%" in text and "Earlier alerts in 30 days: 3" in text, text
+    assert "rising +40%" in Collect.got[0]["body"]
+    ok("trend: the alert shows the trend, the high and earlier alerts")
+    sc.relay.stop()
+    stop(sc)
+
+
+def test_overview():
+    import trend as T
+    sc = make_scanner({"follow": ["AAA", "BBB", "GONE"], "follow_summary_time": "09:00"}, "overview")
+    sc.tracked_symbols = {"AAA-EUR", "BBB-EUR"}
+    sent, up = [], _days(10, 10, 11, 12, 11, 12, 13, 14, 20)
+    sc.sinks[0].enabled, sc.sinks[0].send = True, sent.append
+
+    class Reader:
+        answer = None
+
+        def read(self, symbol, price=None):
+            return self.answer
+
+    reader, at = Reader(), lambda h, d=1: datetime(2026, 1, d, h, 30)
+    assert not sc.send_overview_if_due(reader, at(8))
+    assert not sc.send_overview_if_due(reader, at(10)) and not sent, "no prices at all: try again later"
+    sc.overview_retry = 0
+    reader.answer = T.analyse(up[0], None, up[1])
+    sc.pause()
+    assert not sc.send_overview_if_due(reader, at(10))
+    sc.resume()
+    assert sc.send_overview_if_due(reader, at(10)) and not sc.send_overview_if_due(reader, at(11))
+    text = sent[0]["text"]
+    assert "AAA: 20 EUR | today +42.9% | 7 days rising +40.0% | new high" in text and "GONE: not traded" in text, text
+    assert sc.send_overview_if_due(reader, at(9, 2)) and len(sent) == 2
+    ok("daily overview: once a day, late if needed, not while paused")
+
+    big = C.TelegramNotifier(sc.config, sc.logger)
+    batch = [{"text": "x" * 500, "coin": f"C{i}"} for i in range(20)]
+    assert len(big._format(batch)) < 4096 and "more." in big._format(batch)
+    rows = big._buttons([{"text": "", "coin": "AAA"}, {"text": "", "coin": "ZZZ"}, {"text": ""}])["inline_keyboard"]
+    assert [b["callback_data"] for r in rows for b in r] == ["unfollow AAA", "ignore AAA", "follow ZZZ", "ignore ZZZ"]
+    ok("a wave of alerts stays within Telegram's size limit; alerts carry the right buttons")
+    stop(sc)
+
+
+def test_list_commands():
+    from telegram_commands import CommandListener
+    sc = make_scanner({}, "listcmd")
+    sc.tracked_symbols = {"AAA-EUR", "BBB-EUR"}
+    net = FakeTelegram()
+    bot = CommandListener(sc, "1:x", "555")
+    bot.session = net
+
+    def update(**u):
+        net.sent.clear()
+        net.answers.append(Answer(200, [{"update_id": 9, **u}]))
+        assert bot.poll() == 0
+        return net.sent[-1].get("text") if net.sent else None
+
+    say = lambda text: update(message={"chat": {"id": 555}, "text": text, "date": time.time()})
+    press = lambda data, chat=555: update(callback_query={"id": "7", "data": data, "message": {"chat": {"id": chat}, "date": 1}})
+    assert "alerts from +8%" in say("/follow aaa") and sc.config["follow"] == ["AAA"]
+    assert "NOPE is not traded" in say("/follow nope") and sc.config["follow"] == ["AAA"]
+    assert "Following: AAA" in say("/lists") and "For example: /ignore BTC" in say("/ignore")
+    assert "off the follow list" in say("/unfollow AAA-EUR") and "Not on the follow list" in say("/unfollow AAA")
+    ok("commands: /follow, /unfollow and /lists; unknown coins are refused")
+
+    assert press("ignore BBB", chat=666) is None and press("explode BBB") is None and sc.config["ignore"] == []
+    assert "no more alerts" in press("ignore BBB") and net.sent[0] == {"callback_query_id": "7"}
+    assert C.load_config()["ignore"] == ["BBB"] and "off the ignore list" in say("/unignore BBB")
+    ok("buttons under an alert work, only from your own chat")
+    stop(sc)
+
+
 def test_editor():
     import config_editor as E
     assert E.CHOICES["exchange"] == ("binance", "bitvavo")
@@ -469,7 +657,7 @@ def _admin(args, payload=None, folder=None):
 def _admin_copy(name):
     folder = os.path.join(WORKDIR, name)
     os.makedirs(folder, exist_ok=True)
-    for f in ("scanner_core.py", "platform_support.py", "telegram_commands.py", "secrets_store.py", "scanner_admin.py", "config_editor.py"):
+    for f in ("scanner_core.py", "platform_support.py", "telegram_commands.py", "trend.py", "secrets_store.py", "scanner_admin.py", "config_editor.py"):
         shutil.copy(os.path.join(PROJECT, f), folder)
     return folder
 
@@ -484,6 +672,11 @@ def test_admin_settings():
     assert r["config"]["window_minutes"] == 30, r            # current value kept, not the default
     assert r["config"]["exchange"] == "bitvavo" and r["config"]["alert_threshold_percent"] == 12.0
     assert set(r["rejected"]) == {"window_minutes", "exchange"} and "kept 30" in r["rejected"]["window_minutes"]
+    assert r["restart_needed"]
+    r = _admin(["set-config"], {"changes": {"follow_threshold_percent": 5, "follow_summary_time": "07:30"}}, folder)
+    assert r["ok"] and not r["restart_needed"] and "within a few seconds" in r["message"], r
+    r = _admin(["set-config"], {"changes": {"follow_summary_time": "soon"}}, folder)
+    assert not r["ok"] and r["config"]["follow_summary_time"] == "07:30", r
     g = _admin(["get-config"], folder=folder)
     assert g["ok"] and len(g["fields"]) >= 25 and "exchange" in g["choices"]
     assert r["warmup"] == "No alerts for about 27 minutes while the window fills.", r["warmup"]

@@ -95,12 +95,39 @@ Send these to your bot while the scanner runs:
 | `/off` | Pause alerts. `/off 10` pauses them for 10 minutes |
 | `/on` | Alerts on again, without waiting for the window to fill |
 | `/set 15` | Alert at a rise of 15%. Saved, and used at once |
+| `/follow BTC` | Alert sooner for this coin, and include it in the daily overview. Undo: `/unfollow BTC` |
+| `/ignore BTC` | No more alerts for this coin. Undo: `/unignore BTC` |
+| `/lists` | The coins you follow and ignore |
+
+Each alert also has **Follow** and **Ignore** buttons that do the same.
 
 - `/off` pauses the alerts; the scanner keeps running, because otherwise it could not hear
   `/on`. A pause survives a restart. Turning the scanner on in the manager window ends it.
 - Only the chat you configured is obeyed. If that is a group, every member can use them.
 - Telegram allows **one listener per bot**. If another program or a second scanner listens on
   the same bot, give each its own, or set `telegram_commands` to off in one of them.
+
+### Trend, Follow and Ignore
+
+Each alert says what the coin did before the jump:
+
+```
+7 days before today: rising, +23.0%, 5 of 7 days up
+30 days: 8% below the high
+Earlier alerts in 30 days: 3
+```
+
+- Today is left out of the 7 days on purpose: the coin has just jumped, so otherwise nearly
+  every alert would say "rising". Less than 5% either way is called sideways. Days run from
+  midnight to midnight UTC, as on the exchange.
+- It describes the past. Whether it predicts anything has **not** been measured.
+- If the exchange does not answer within a few seconds, the alert is sent without it. Turn it
+  off with `alert_trend`.
+- **Follow**: alerts from `follow_threshold_percent` (default 8%), also when little of the coin
+  is traded, and a daily overview in Telegram at `follow_summary_time` (default 09:00 on that
+  machine's clock, or `off`). No overview is sent while alerts are paused.
+- **Ignore**: never an alert. A coin is on one list at most; the last choice counts.
+- The lists are kept per device, in its `config.json`, and changes work without a restart.
 
 ## The manager window
 
@@ -116,10 +143,11 @@ Send these to your bot while the scanner runs:
   refreshed only when that file changes. It reads the file and is not wired into the
   scanner, so closing the window never affects the scanner.
 - **Settings**: every value from `config.json`, checked by the device itself; values it
-  refuses keep their current value. Changes apply after a restart.
+  refuses keep their current value. Changes apply after a restart, except the follow settings.
 - **Telegram**: new details are encrypted on the device they are for. For a remote
   device they travel over SSH on stdin, never on a command line. Only the last 4
   characters are ever shown.
+- **Follow** and **Ignore**: see, add and remove coins on each list.
 
 Remote devices are reached over SSH with your key. The window's connection settings
 (no secrets) live in `~/.config/crypto-scanner-gui/settings.json`. While it is open it
@@ -134,11 +162,13 @@ Every market streams its price about once a second over one WebSocket connection
 exchange's rate limits are never close. For each market the scanner keeps a rolling
 window (default 60 minutes) and alerts when **all** of these hold:
 
-- the price is at least the threshold (default 15%) above the **lowest** price in the window;
+- the coin is not on your ignore list;
+- the price is at least the threshold (default 15%, or 8% for a coin you follow) above the
+  **lowest** price in the window;
 - the price is also the **highest** in the window (`require_new_high`);
 - the window has filled up (so no alerts for about an hour after a start);
 - that coin has not alerted in the last hour;
-- the coin trades at least `min_quote_volume_24h` (default 100,000 EUR) a day;
+- the coin trades at least `min_quote_volume_24h` (default 100,000 EUR) a day, or you follow it;
 - fewer than 20 alerts went out in the last minute, across all coins.
 
 Why `require_new_high`: crypto pairs regularly print a one-minute wick 20% below the
@@ -187,7 +217,8 @@ scanner_core.py          all the scanning logic: exchanges, alert rule, database
 scanner_headless.py      launcher for a Pi / server, run under systemd
 scanner_desktop.py       launcher with popups and sound, for a desktop or laptop
 desktop_notify.py        popups and sound per operating system
-telegram_commands.py     /status, /on, /off and /set from Telegram
+telegram_commands.py     commands and the buttons under alerts, from Telegram
+trend.py                 the trend in alerts and the daily overview, and coin names
 platform_support.py      processes, start at login and uptime per operating system
 
 scanner_admin.py         status, settings and on/off, used by the window locally and over SSH

@@ -10,6 +10,7 @@ Launchers:
   scanner_desktop.py   - with popup and sound, for Ubuntu and Windows
 """
 import os
+import re
 import json
 import time
 import signal
@@ -27,6 +28,7 @@ from websocket import WebSocketApp
 
 from platform_support import IS_MAC, IS_WINDOWS, PY_HINT, uptime_seconds
 from telegram_commands import CommandListener, hide_token
+from trend import TrendReader, base_coin, clean_coins, overview_line, trend_lines, MAX_LIST
 
 try:
     from dotenv import load_dotenv
@@ -118,6 +120,15 @@ DEFAULT_CONFIG = {
     # Listen for /status, /on, /off and /set in the same chat. Only one program
     # per bot can listen, see telegram_commands.py.
     "telegram_commands": True,
+    # Add the coin's trend to each alert (one extra request per alert, see trend.py).
+    "alert_trend": True,
+    # Coins, not markets: "BTC". Ignored coins never alert. Followed coins alert at
+    # their own, lower threshold and appear in a daily Telegram overview.
+    "follow": [],
+    "ignore": [],
+    "follow_threshold_percent": 8.0,
+    # Local time of the machine, or "off".
+    "follow_summary_time": "09:00",
     "telegram_timeout_seconds": 10,
     "telegram_max_retries": 3,
     "telegram_batch_seconds": 3.0,
@@ -133,7 +144,11 @@ DEFAULT_CONFIG = {
     "preemptive_reconnect_hours": 23,
 }
 
+# Picked up by a running scanner; everything else needs a restart.
+LIVE_KEYS = ("follow", "ignore", "follow_threshold_percent", "follow_summary_time")
+
 CONFIG_BOUNDS = {
+    "follow_threshold_percent": (0.1, 100.0),
     "alert_threshold_percent": (0.1, 100.0),
     "window_minutes": (1, 1440),
     "store_every_seconds": (5, 3600),
@@ -182,6 +197,14 @@ class ExchangeAdapter:
         """-> set of market identifiers to track."""
         raise NotImplementedError
 
+    def daily_candles_request(self, symbol, days):
+        """(url, params) for one candle per day, today's included."""
+        raise NotImplementedError
+
+    def parse_daily_candles(self, payload):
+        """-> [(start_ms, high, close)]. Both exchanges use the same column order."""
+        return [(int(r[0]), float(r[2]), float(r[4])) for r in payload]
+
     def subscribe_payload(self, symbols):
         """Message to send once the socket opens, or None if not needed."""
         return None
@@ -202,6 +225,9 @@ class BinanceAdapter(ExchangeAdapter):
     def markets_request(self):
         return f"{self.rest_url}/api/v3/exchangeInfo", {
             "permissions": "SPOT", "symbolStatus": "TRADING"}
+
+    def daily_candles_request(self, symbol, days):
+        return f"{self.rest_url}/api/v3/klines", {"symbol": symbol, "interval": "1d", "limit": days}
 
     def parse_markets(self, payload, quote_asset):
         return {
@@ -240,6 +266,9 @@ class BitvavoAdapter(ExchangeAdapter):
 
     def markets_request(self):
         return f"{self.rest_url}/markets", None
+
+    def daily_candles_request(self, symbol, days):
+        return f"{self.rest_url}/{symbol}/candles", {"interval": "1d", "limit": days}
 
     def parse_markets(self, payload, quote_asset):
         return {
@@ -339,6 +368,22 @@ def sanitize_config(config, logger=None):
     clean["alert_label"] = clean["alert_label"].strip().upper()[:12]
 
     clean["quote_asset"] = clean["quote_asset"].upper()
+
+    for key in ("follow", "ignore"):
+        coins, bad = clean_coins(clean[key], clean["quote_asset"])
+        if (bad or not isinstance(clean[key], (list, str))) and logger:
+            logger.warning(f"config.json: '{key}' has entries that are not coins: {', '.join(bad) or clean[key]!r}")
+        clean[key] = coins
+    clean["follow"] = [c for c in clean["follow"] if c not in clean["ignore"]]
+    at = clean["follow_summary_time"].strip().lower()
+    if at in ("", "-", "none", "off"):
+        clean["follow_summary_time"] = "off"
+    else:
+        match = re.fullmatch(r"([01]?\d|2[0-3])[:.]([0-5]\d)", at)
+        if not match and logger:
+            logger.warning("config.json: 'follow_summary_time' must look like 09:00, or be off")
+        clean["follow_summary_time"] = (f"{int(match[1]):02d}:{match[2]}" if match
+                                        else DEFAULT_CONFIG["follow_summary_time"])
     clean["reconnect_delay_max_seconds"] = max(
         clean["reconnect_delay_max_seconds"], clean["reconnect_delay_seconds"]
     )
@@ -366,7 +411,46 @@ def save_config(config, config_file=CONFIG_FILE):
         json.dump(config, f, indent=2)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(tmp, config_file)
+    for attempt in range(10):
+        try:
+            return os.replace(tmp, config_file)
+        except PermissionError:
+            # Windows refuses while another process is just reading the file.
+            if attempt == 9:
+                raise
+            time.sleep(0.05)
+
+
+def read_config_strict(config_file=CONFIG_FILE, logger=None):
+    """
+    Like load_config, but raises instead of returning the defaults. For changing a
+    single setting: saving on top of the defaults would wipe all the others.
+    """
+    with open(config_file, "r", encoding="utf-8") as f:
+        raw = json.load(f)
+    if not isinstance(raw, dict):
+        raise ValueError("config.json does not contain a JSON object")
+    return sanitize_config(raw, logger)
+
+
+def change_list(name, add=(), remove=(), config_file=CONFIG_FILE):
+    """Adds coins to 'follow' or 'ignore' or takes them off, and saves. -> the new config"""
+    if name not in ("follow", "ignore"):
+        raise ValueError("the list must be follow or ignore")
+    config = read_config_strict(config_file)
+    quote = config["quote_asset"]
+    add, bad = clean_coins(list(add), quote)
+    remove, _ = clean_coins(list(remove), quote)
+    if bad:
+        raise ValueError(f"not a coin name: {', '.join(bad)}")
+    new = (set(config[name]) - set(remove)) | set(add)
+    if len(new) > MAX_LIST:
+        raise ValueError(f"at most {MAX_LIST} coins fit on this list")
+    other = "ignore" if name == "follow" else "follow"
+    config[name] = sorted(new)
+    config[other] = [c for c in config[other] if c not in add]       # never on both
+    save_config(config, config_file)
+    return config
 
 
 def warmup_note(config):
@@ -609,6 +693,40 @@ class Notifier:
             self.thread.join(timeout=timeout)
 
 
+class TrendRelay(Notifier):
+    """
+    Adds the trend to an alert and then passes it on to the real channels. On its
+    own thread, like every channel: waiting for the exchange must never hold up the
+    price feed.
+    """
+
+    name = "trend"
+    batch_seconds = 0.0
+
+    def __init__(self, scanner):
+        super().__init__(scanner.config, scanner.logger)
+        self.scanner = scanner
+        self.reader = TrendReader(scanner.exchange, scanner.logger)
+
+    def deliver(self, batch):
+        for alert in batch:
+            try:
+                info = self.reader.read(alert["symbol"], alert["current_price"])
+                extra = trend_lines(info) if info else []
+                if info and info["label"]:
+                    alert["body"] += f"\n7 days before today: {info['label']} {info['change']:+.0f}%"
+                earlier = self.scanner.count_alerts(30, alert["symbol"], before=alert["event_time"])
+                if earlier:
+                    extra.append(f"Earlier alerts in 30 days: {earlier}")
+                if extra:
+                    self.logger.info(f"{alert['symbol']}: " + " | ".join(extra))
+                    alert["text"] += "\n" + "\n".join(extra)
+            except Exception as e:
+                self.logger.error(f"Adding the trend failed: {e}")
+            for sink in self.scanner.sinks:
+                sink.send(alert)
+
+
 class TelegramNotifier(Notifier):
     name = "telegram"
 
@@ -631,14 +749,34 @@ class TelegramNotifier(Notifier):
     def _format(self, batch):
         if len(batch) == 1:
             return batch[0]["text"]
-        head = batch[:20]
-        text = f"{len(batch)} alerts\n\n" + "\n\n".join(a["text"] for a in head)
-        if len(batch) > len(head):
-            text += f"\n\n... and {len(batch) - len(head)} more."
+        text = f"{len(batch)} alerts"
+        for i, alert in enumerate(batch):
+            # Telegram refuses a message over 4096 characters altogether.
+            if i >= 20 or len(text) + len(alert["text"]) > 3900:
+                return text + f"\n\n... and {len(batch) - i} more."
+            text += "\n\n" + alert["text"]
         return text
 
+    def _buttons(self, batch):
+        """Follow and Ignore under each alert. Only useful if something listens to them."""
+        if not self.config["telegram_commands"]:
+            return None
+        rows, seen = [], set()
+        for alert in batch[:20]:
+            coin = alert.get("coin")
+            if not coin or coin in seen:
+                continue
+            seen.add(coin)
+            follow = (("Unfollow", "unfollow") if coin in self.config["follow"] else ("Follow", "follow"))
+            rows.append([{"text": f"{follow[0]} {coin}", "callback_data": f"{follow[1]} {coin}"},
+                         {"text": f"Ignore {coin}", "callback_data": f"ignore {coin}"}])
+        return {"inline_keyboard": rows} if rows else None
+
     def deliver(self, batch):
-        text = self._format(batch)
+        message = {"chat_id": TELEGRAM_CHAT_ID, "text": self._format(batch)[:4096]}
+        buttons = self._buttons(batch)
+        if buttons:
+            message["reply_markup"] = buttons
         timeout = self.config["telegram_timeout_seconds"]
         for attempt in range(1, self.config["telegram_max_retries"] + 1):
             wait = self.config["telegram_min_interval_seconds"] - (time.monotonic() - self.last_send)
@@ -647,7 +785,7 @@ class TelegramNotifier(Notifier):
             try:
                 response = self.session.post(
                     self.url,
-                    json={"chat_id": TELEGRAM_CHAT_ID, "text": text},
+                    json=message,
                     timeout=timeout,
                 )
                 self.last_send = time.monotonic()
@@ -737,6 +875,12 @@ class Scanner:
             self.sinks.append(factory(self.config, self.logger))
         for sink in self.sinks:
             sink.start()
+        self.relay = TrendRelay(self) if self.config["alert_trend"] else None
+        if self.relay:
+            self.relay.start()
+        self.overview_file = os.path.splitext(log_file)[0] + ".overview"
+        self.overview_retry = 0.0
+        self.config_seen = self._config_mtime()
 
         self.logger.info(
             f"{label} started | label={self.alert_label or '(none)'} "
@@ -952,7 +1096,14 @@ class Scanner:
             return
 
         change_percent = ((current_price - baseline_price) / baseline_price) * 100
-        if change_percent < self.config["alert_threshold_percent"]:
+        normal = self.config["alert_threshold_percent"]
+        # Followed coins never need more than the others.
+        lower = min(normal, self.config["follow_threshold_percent"])
+        if change_percent < lower:
+            return
+        coin = base_coin(symbol, self.config["quote_asset"])
+        followed = coin in self.config["follow"]
+        if coin in self.config["ignore"] or (change_percent < normal and not followed):
             return
         if self.is_paused():
             return
@@ -972,7 +1123,8 @@ class Scanner:
             quote_volume = float(tick.get("quote_volume") or 0)
         except (TypeError, ValueError):
             pass
-        if min_volume > 0 and quote_volume < min_volume:
+        # You chose a followed coin yourself, so a quiet market is no reason for silence.
+        if min_volume > 0 and quote_volume < min_volume and not followed:
             return
 
         if not self.rate_limiter.allow():
@@ -998,8 +1150,12 @@ class Scanner:
             f"From: {baseline_price:.8f}\n"
             f"To: {current_price:.8f}"
         )
+        coin = base_coin(symbol, self.config["quote_asset"])
+        if coin in self.config["follow"]:
+            text += f"\nYou follow {coin} (alerts from +{self.follow_threshold():g}%)"
         alert = {
             "symbol": symbol,
+            "coin": coin,
             "event_time": event_time,
             "baseline_price": baseline_price,
             "current_price": current_price,
@@ -1010,7 +1166,7 @@ class Scanner:
             "text": text,
         }
         self.logger.info(text.replace("\n", " | "))
-        for sink in self.sinks:
+        for sink in ([self.relay] if self.relay else self.sinks):
             sink.send(alert)
         self.db.put({
             "action": "alert",
@@ -1080,12 +1236,111 @@ class Scanner:
             return f"it must be between {low:g} and {high:g}"
         try:
             # From the file, so settings saved in the manager window are kept.
-            save_config({**load_config(self.logger, self.config_file),
+            save_config({**read_config_strict(self.config_file, self.logger),
                          "alert_threshold_percent": percent}, self.config_file)
-        except OSError as e:
+        except (OSError, ValueError) as e:
             return f"config.json could not be saved ({e})"
         self.config["alert_threshold_percent"] = percent
         return ""
+
+    # ---------- follow and ignore ----------
+
+    def follow_threshold(self):
+        return min(self.config["alert_threshold_percent"], self.config["follow_threshold_percent"])
+
+    def coins(self):
+        """Every coin on this exchange right now; empty until the market list is loaded."""
+        with self.symbols_lock:
+            return {base_coin(s, self.config["quote_asset"]) for s in self.tracked_symbols}
+
+    def edit_list(self, name, add=(), remove=()):
+        """From Telegram: saved, and used at once."""
+        self._use_live_settings(change_list(name, add, remove, self.config_file))
+
+    def _use_live_settings(self, config):
+        for key in LIVE_KEYS:
+            self.config[key] = config[key]
+
+    def _config_mtime(self):
+        try:
+            return os.stat(self.config_file).st_mtime_ns
+        except OSError:
+            return None
+
+    def reload_lists(self):
+        """Lists changed in the manager window work without a restart and its warm-up."""
+        seen = self._config_mtime()
+        if seen is None or seen == self.config_seen:
+            return
+        try:
+            self._use_live_settings(read_config_strict(self.config_file))
+            self.config_seen = seen
+        except (OSError, ValueError):
+            pass                        # being written or edited; try again next time
+
+    def lists_loop(self):
+        reader = TrendReader(self.exchange, self.logger)
+        while not self.stop_event.wait(5):
+            try:
+                self.reload_lists()
+                self.send_overview_if_due(reader)
+            except Exception as e:
+                self.logger.error(f"Follow list: {e}")
+
+    def send_overview_if_due(self, reader, now=None):
+        """Once a day. If the machine was off at that time, as soon as it is on."""
+        now = now or datetime.now()
+        at = self.config["follow_summary_time"]
+        if (at == "off" or not self.config["follow"] or not self.sinks[0].enabled or self.is_paused()
+                or f"{now:%H:%M}" < at or time.monotonic() < self.overview_retry):
+            return False
+        today = f"{now:%Y-%m-%d}"
+        try:
+            with open(self.overview_file) as f:
+                if f.read().strip() == today:
+                    return False
+        except OSError:
+            pass
+        with self.symbols_lock:
+            markets = {base_coin(s, self.config["quote_asset"]): s for s in self.tracked_symbols}
+        if not markets:
+            return False
+        found = {c: reader.read(markets[c]) for c in self.config["follow"] if c in markets}
+        if found and not any(found.values()):
+            self.overview_retry = time.monotonic() + 300
+            return False
+        lines = [overview_line(c, found[c], self.config["quote_asset"]) if c in found
+                 else f"{c}: not traded on {self.exchange.name.capitalize()} now" for c in self.config["follow"]]
+        # Coins that moved most today come first; those without prices last.
+        order = {c: -abs((found.get(c) or {}).get("today") or -1e-9) for c in self.config["follow"]}
+        lines = [l for _, l in sorted(zip(self.config["follow"], lines), key=lambda x: order[x[0]])]
+        tag = f"[{self.alert_label}] " if self.alert_label else ""
+        text, shown = f"{tag}Coins you follow", 0
+        for line in lines:
+            if len(text) + len(line) > 3800:
+                break
+            text += "\n" + line
+            shown += 1
+        if shown < len(lines):
+            text += f"\n... and {len(lines) - shown} more."
+        text += "\n(7 days: the full days before today. No prediction, no advice.)"
+        self.sinks[0].send({"symbol": "SCANNER", "text": text, "title": "", "body": "", "change_percent": 0.0})
+        with open(self.overview_file, "w") as f:
+            f.write(today)
+        return True
+
+    def count_alerts(self, days, symbol=None, before=None):
+        before = before or datetime.now(timezone.utc)
+        query = "SELECT COUNT(*) FROM alerts WHERE event_time > ? AND event_time < ?"
+        values = [(before - timedelta(days=days)).isoformat(), before.isoformat()]
+        if symbol:
+            query += " AND symbol = ?"
+            values.append(symbol)
+        conn = sqlite3.connect(self.db_file, timeout=5)
+        try:
+            return conn.execute(query, values).fetchone()[0]
+        finally:
+            conn.close()
 
     def status_text(self):
         config, running = self.config, time.monotonic() - self.started
@@ -1101,14 +1356,10 @@ class Scanner:
         fill = config["window_minutes"] * 60 * 0.9 - running
         if config["require_full_window"] and fill > 0:
             lines.append(f"Warming up: no alerts for another {self._format_duration(fill)}")
+        lines.append(f"Following {len(config['follow'])} coins (from +{self.follow_threshold():g}%), "
+                     f"ignoring {len(config['ignore'])}")
         try:
-            conn = sqlite3.connect(self.db_file, timeout=5)
-            try:
-                since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
-                count = conn.execute("SELECT COUNT(*) FROM alerts WHERE event_time > ?", (since,)).fetchone()[0]
-            finally:
-                conn.close()
-            lines.append(f"Alerts in the last 24 hours: {count}")
+            lines.append(f"Alerts in the last 24 hours: {self.count_alerts(1)}")
         except sqlite3.Error as e:
             self.logger.warning(f"Counting alerts failed: {e}")
         return "\n".join(lines)
@@ -1309,6 +1560,7 @@ class Scanner:
                 self.logger.error(f"Startup notice failed: {e}")
 
         threading.Thread(target=self.symbol_refresh_loop, name="symbol-refresh", daemon=True).start()
+        threading.Thread(target=self.lists_loop, name="lists", daemon=True).start()
 
         delay = self.config["reconnect_delay_seconds"]
         while not self.stop_event.is_set():
@@ -1330,6 +1582,8 @@ class Scanner:
             if self.stop_event.wait(delay):
                 break
 
+        if self.relay:
+            self.relay.stop()           # first, so its last alerts still reach the channels
         for sink in self.sinks:
             sink.stop()
         self.db.stop()
