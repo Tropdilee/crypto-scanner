@@ -54,9 +54,13 @@ restart the scanner there.
 **Tested on:** Ubuntu 24.04 as "this computer", and a Raspberry Pi 3 running Raspberry
 Pi OS (Debian 13) as the remote device. On **Windows and macOS** every change is tested
 automatically on GitHub's machines: installing, turning the scanner on and off, the
-manager window and a live exchange connection. Popups, sound, starting at login and
-managing a remote device have not been tried by hand there yet. Reports are welcome.
-[docs/windows-test.md](docs/windows-test.md) is a step-by-step Windows test for Claude Code.
+manager window and a live exchange connection. On a **Windows 11** PC, popups, sound, Telegram,
+starting by itself after a restart, shutdown or sign-out, and reconnecting after sleep were also
+tried by hand and work. Not tried by hand yet: macOS, managing a remote device from Windows or
+macOS, and the trend, Follow and Ignore features on Windows. Reports are welcome.
+[docs/windows-test.md](docs/windows-test.md) and
+[docs/windows-restart-test.md](docs/windows-restart-test.md) are step-by-step Windows tests for
+Claude Code.
 
 ## Telegram
 

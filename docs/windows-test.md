@@ -9,8 +9,10 @@ They start you with: *"Read docs/windows-test.md and carry out the test."*
 
 `.github/workflows/tests.yml` passes on Windows with Python 3.9 and 3.13: installing,
 on / restart / off, a clean stop, the manager window opening, and a live Bitvavo
-connection. **Never seen on a real PC:** popups, sound, the `.bat` files, starting after
-a real login, and Telegram from Windows. Those are the point of this test.
+connection. It cannot check popups, sound, the `.bat` files, starting after a real login, and
+Telegram from Windows. Those are the point of this test. They all passed on a Windows 11 PC on
+2026-12-20/21; [windows-restart-test.md](windows-restart-test.md) covers starting by itself in
+more detail, and passed there too.
 
 How it works on Windows: there is no service. `scanner_admin.py` starts
 `scanner_desktop.py` as a hidden background process and notes it in
@@ -24,6 +26,10 @@ checks every second. "On" adds a login entry named `crypto-scanner` under
 - **Never ask for the Telegram token or chat id in the chat, and never print, read or
   decrypt them.** The person types them into the manager window. Don't open `.env` or
   `%USERPROFILE%\.config\crypto-scanner\secret.key`.
+- **In the Claude desktop app, don't run `status`, `on`, `off` or `reg query` in your own
+  shell.** It can have a private copy of the registry, so you would check or change the wrong
+  one. Run them in the app's Terminal panel, or let the person run them. The manager window
+  uses the real registry too.
 - Test on this PC only. Don't set up or contact a remote device such as a Raspberry Pi.
 - Ask before you reboot, sign out, or install anything outside this folder.
 - You cannot see or hear popups and sound. Ask the person, and record their answer.
@@ -181,7 +187,8 @@ check that the login entry is gone.
 
 If the login entry is ever missing while the scanner runs (the window then says so in
 orange), copy the last lines of `scanner-admin.log` into the report. It lists every on, off,
-start and stop with the time: no `off` there means something outside the scanner removed it.
+start and stop with the time. No `off` there? Check first that you looked at the real registry
+(see Rules); if you did, something outside the scanner removed it.
 
 ## Report
 

@@ -1,7 +1,7 @@
 # Windows restart test handoff (for Claude Code)
 
 You are Claude Code on a real Windows PC, in a fresh copy of this repository. This test
-answers one question the earlier tests left open: **does the scanner reliably start again by
+answers one question: **does the scanner reliably start again by
 itself** after a restart, a shutdown, a sign-out and sleep, and does its login entry stay?
 
 They start you with: *"Read docs/windows-restart-test.md and carry out the test."*
@@ -9,10 +9,15 @@ After each restart they say: *"Read docs/windows-restart-test.md and continue fr
 
 ## What is already known
 
-This PC passed the full test (`docs/windows-test.md`) on 2026-12-20 and the short retest
-on 2026-12-21. Everything works, except one thing nobody could explain: in the retest the
-login entry **disappeared once**, within about 3 minutes after Turn on, while the scanner kept
-running. Running `on` again brought it back. Nothing in the code removes it except `off`.
+**This whole test passed on a Windows 11 PC on 2026-12-21/22**, with commit `e8c833e`: two
+restarts, a shutdown, a sign-out, sleep, a pause and "off stays off". No window flashed at
+sign-in, with the scanner on or off. Repeat it after changes to starting, stopping or the
+login entry, or on another PC. Not covered then: a shutdown with *Fast Startup* on (phase D).
+
+In an earlier retest the login entry seemed to **disappear** within about 3 minutes after Turn
+on. The likely cause was the check, not the scanner: the Claude desktop app can give Claude's
+own shell a private copy of the registry, so that shell did not see the real entry. Checked in
+the real registry, the entry stayed. Nothing in the code removes it except `off`.
 
 How starting at login works on Windows: "on" writes a value named `crypto-scanner` under
 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`. At sign-in, Windows runs it:
@@ -26,13 +31,18 @@ start, stop, restart, on and off, for example:
 ```
 
 A `start` line at sign-in time is Windows starting it from the login entry. **If the entry is
-gone and there is no `off` line, something outside the scanner removed it.** The manager
+gone and there is no `off` line, first check that you are looking at the real registry (see
+Rules); if you are, something outside the scanner removed it.** The manager
 window then shows, in orange, `on, but it will NOT start at login`.
 
 ## Rules
 
 - **Never ask for the Telegram token or chat id in the chat, and never print, read or
   decrypt them.** Don't open `.env` or `%USERPROFILE%\.config\crypto-scanner\secret.key`.
+- **In the Claude desktop app, don't run `status`, `on`, `off` or `reg query` in your own
+  shell.** It can have a private copy of the registry, so you would check or change the wrong
+  one. Run them in the app's Terminal panel, or let the person run them. The manager window
+  uses the real registry too.
 - Test on this PC only. Don't contact a Raspberry Pi or other remote device.
 - **Ask before every restart, shutdown, sign-out or sleep**, and before installing anything.
 - You cannot see popups or Telegram. Ask the person, and record their answer.
@@ -81,10 +91,10 @@ though the scanner's `status` says `enabled: true`. Record what it says.
 
 ## Phase B. Does the entry stay while nothing happens?
 
-This is where it disappeared last time. Do the **Check** at 1, 3, 5, 10 and 15 minutes after
+Do the **Check** at 1, 3, 5, 10 and 15 minutes after
 Turn on. Don't do anything else on the PC in between; the person may use it normally.
 
-**Pass:** all five show `enabled: true`. **If it disappears:** write down the time of the first
+**Pass:** all five show `enabled: true`. **If it disappears** from the real registry: write down the time of the first
 check without it, the full `scanner-admin.log`, and the key's last-change time:
 
 ```powershell
@@ -118,7 +128,8 @@ Name` column says who removed it.
 2. **Check.** **Pass:** running and enabled, as in phase C.
 3. **Person:** what was the cause in the Telegram start message? With Windows' *Fast Startup*
    on, a shutdown is a kind of hibernation, so `service restarted (system up ...)` is expected
-   here and is not a failure. Record which one it said.
+   here and is not a failure. Record which one it said. `powercfg /a` lists whether Fast
+   Startup is available; an uptime of a few minutes means it was a full start.
 
 ## Phase E. Sign out and in
 
