@@ -285,6 +285,13 @@ followed by `sudo systemctl daemon-reload`. On a Linux desktop the user service 
 `~/.config/systemd/user/crypto-scanner.service`. On Windows and macOS, turning it off
 also removes the login entry.
 
+## Support this project
+
+The scanner is free. If it is useful to you, you can
+[buy me a coffee on Ko-fi](https://ko-fi.com/tropdilee). It helps me stay awake on those nights
+when I can't let go and just have to see it working. Donations give no extra features or
+trading advice.
+
 ## License
 
 MIT, see [LICENSE](LICENSE). No warranty: see the disclaimer at the top.
