@@ -297,7 +297,8 @@ class App:
         self.btn_encrypt.pack(side="left", padx=6)
         ttk.Label(f, foreground=GREY, justify="left", text=(
             "Details are encrypted on the selected device with a key that never leaves it.\n"
-            "Get a token from @BotFather; send your bot a message, then 'Send test message' checks both.")
+            "Get a token from @BotFather, and your chat id from @userinfobot (or test_telegram.py).\n"
+            "Send your bot a message first, then 'Send test message' checks both.")
                   ).grid(row=4, column=0, columnspan=3, sticky="w", padx=8, pady=(10, 0))
 
     # ----------------------------------------------------------- plumbing

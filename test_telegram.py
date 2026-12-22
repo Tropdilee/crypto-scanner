@@ -107,6 +107,8 @@ def main():
                  "so until you message it there is no chat id to find.",
                  "Then run this script again.",
                  "",
+                 "Or ask @userinfobot in Telegram: it answers with your chat id.",
+                 "",
                  "Already messaged it days ago? Telegram only keeps about 24 hours of",
                  "updates, so just send it another message.")
         print("\n  Chats found:")

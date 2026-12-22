@@ -62,7 +62,11 @@ managing a remote device have not been tried by hand there yet. Reports are welc
 
 1. Message `@BotFather` in Telegram, send `/newbot`, and copy the token it gives you.
 2. Send your new bot any message (a bot cannot start a conversation itself).
-3. Store the details, encrypted:
+3. Find your chat id: `test_telegram.py` below looks it up for you. Or message
+   [@userinfobot](https://t.me/userinfobot) in Telegram: it answers with your id. Check the
+   username exactly, as look-alike bots exist. It is a separate service, and it sees your
+   Telegram profile, as any bot you message does.
+4. Store the details, encrypted:
 
 ```bash
 ./venv/bin/python secrets_store.py set        # token hidden while typing
