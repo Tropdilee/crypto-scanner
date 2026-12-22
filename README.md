@@ -166,6 +166,8 @@ the time of the alert. `/results` in Telegram, or `./venv/bin/python results.py`
   device they travel over SSH on stdin, never on a command line. Only the last 4
   characters are ever shown.
 - **Follow** and **Ignore**: see, add and remove coins on each list.
+- **View** menu: light or dark, and larger text. The window remembers it. **Help** menu: this
+  guide, donations, and the version.
 
 Remote devices are reached over SSH with your key. The window's connection settings
 (no secrets) live in `~/.config/crypto-scanner-gui/settings.json`. While it is open it

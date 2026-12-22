@@ -78,6 +78,21 @@ def check_window():
             time.sleep(0.05)
         assert shown_coins(name) == ["BTC"], (name, app.lbl_msg.cget("text"))
     assert shown_coins("follow") == [], "ignoring a followed coin must take it off the follow list"
+    # The View menu: every combination, remembered for next time, and back again.
+    size = lambda: abs(app.fonts[0].cget("size"))
+    normal, grey, message = size(), G.GREY, str(app.lbl_host.cget("foreground"))
+    app.v_theme.set("dark")
+    app.v_size.set("large")
+    app.change_looks()
+    root.update()
+    assert abs(app.alert_font.metrics("linespace") - G.tkfont.nametofont("TkFixedFont").metrics("linespace")) <= 3
+    assert size() > normal and G.GREY != grey and str(app.lbl_host.cget("foreground")) == G.GREY != message
+    assert (G.load_settings()["theme"], G.load_settings()["text_size"]) == ("dark", "large")
+    app.settings.update(theme="purple", text_size="huge")       # an edited settings file
+    app.use_text_size()
+    app.use_theme()
+    root.update()
+    assert size() == normal and G.GREY == grey and str(app.lbl_host.cget("foreground")) == grey
     root.destroy()
     assert not failures, failures
     assert status and status["ok"] and status["service"]["running"], status

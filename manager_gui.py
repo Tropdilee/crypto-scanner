@@ -10,6 +10,7 @@ a remote device such as a Raspberry Pi.
 - Overview: status, memory, and the end of the saved log file, refreshed only
   when that file changes. It reads the file and is not wired into the scanner,
   so closing or freezing this window can never affect the scanner.
+- View menu: light or dark, and the text size. Help menu: guide, donations, about.
 - Settings: every value from config.json, checked by the device itself; values
   it refuses are kept as they were.
 - Telegram: new details are encrypted on the device they are meant for. For the
@@ -28,7 +29,8 @@ import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import messagebox, ttk
+import webbrowser
+from tkinter import font as tkfont, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -38,9 +40,26 @@ from secrets_store import mask, validate  # noqa: E402  (no encryption happens i
 
 SETTINGS_FILE = os.path.expanduser("~/.config/crypto-scanner-gui/settings.json")
 DEFAULTS = {"host": "", "user": "", "folder": "crypto-scanner", "log_lines": 300,
-            "poll_seconds": 2, "manage": "local"}
+            "poll_seconds": 2, "manage": "local", "theme": "light", "text_size": "normal"}
+VERSION = "1.1.0"
+GUIDE_URL = "https://github.com/Tropdilee/crypto-scanner#readme"
+DONATE_URL = "https://ko-fi.com/tropdilee"
 STATUS_EVERY_S = 60
-GREEN, ORANGE, RED, GREY = "#1b5e20", "#b36b00", "#c62828", "#666"
+TEXT_SIZES = {"normal": 1.0, "large": 1.25}
+
+# Text colours by meaning; use_theme() replaces them, so read them when needed.
+GREEN, ORANGE, RED, GREY, BLUE = "#1b5e20", "#b36b00", "#c62828", "#666", "#0d47a1"
+THEMES = {
+    # The first is how ttk's "clam" theme looks by itself.
+    "light": {"text": ("#1b5e20", "#b36b00", "#c62828", "#666", "#0d47a1"),
+              "bg": "#dcdad5", "fg": "#000000", "field": "#ffffff", "button": "#dcdad5", "hover": "#eeebe7",
+              "tab": "#bab5ab", "border": "#9e9a91", "light": "#eeebe7", "dark": "#cfcdc8", "off": "#999999",
+              "select": "#4a6984"},
+    "dark": {"text": ("#81c784", "#ffb74d", "#ef9a9a", "#a3adba", "#90caf9"),
+             "bg": "#1f242b", "fg": "#e8eaed", "field": "#2a3038", "button": "#343c46", "hover": "#414b57",
+             "tab": "#181c21", "border": "#4a5461", "light": "#343c46", "dark": "#1f242b", "off": "#6f7985",
+             "select": "#3d6a94"},
+}
 
 
 def load_settings():
@@ -177,7 +196,11 @@ class App:
         root.geometry("1000x820")
         root.minsize(800, 620)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self._build_fonts()
         self._build()
+        self._build_menu()
+        self.use_text_size()
+        self.use_theme()
         if self.settings["host"] and self.settings["user"]:
             self._make_remote()
         if self.settings["manage"] == "remote" and not self.remote:
@@ -185,6 +208,122 @@ class App:
         self.v_manage.set(self.settings["manage"])
         self.root.after(100, self._pump)
         self.root.after(200, lambda: self.refresh_all(first=True))
+
+    # ------------------------------------------------------ menu and looks
+
+    def _build_menu(self):
+        bar = tk.Menu(self.root, tearoff=False)
+        self.menus = [bar]
+
+        def menu(parent, title):
+            m = tk.Menu(parent, tearoff=False)
+            parent.add_cascade(label=title, menu=m)
+            self.menus.append(m)
+            return m
+
+        view = menu(bar, "View")
+        self.v_theme = tk.StringVar(value=self.settings["theme"])
+        self.v_size = tk.StringVar(value=self.settings["text_size"])
+        themes, sizes = menu(view, "Theme"), menu(view, "Text size")
+        for value in THEMES:
+            themes.add_radiobutton(label=value.capitalize(), value=value, variable=self.v_theme,
+                                   command=self.change_looks)
+        for value in TEXT_SIZES:
+            sizes.add_radiobutton(label=value.capitalize(), value=value, variable=self.v_size,
+                                  command=self.change_looks)
+        help_menu = menu(bar, "Help")
+        help_menu.add_command(label="Guide (opens your browser)", command=lambda: webbrowser.open(GUIDE_URL))
+        help_menu.add_command(label="Support this project (Ko-fi)", command=lambda: webbrowser.open(DONATE_URL))
+        help_menu.add_separator()
+        help_menu.add_command(label="About", command=self.show_about)
+        self.root.config(menu=bar)
+
+    def show_about(self):
+        messagebox.showinfo("About Crypto Scanner", (
+            f"Crypto Scanner {VERSION}\n\n"
+            "Watches crypto prices and tells you when a coin rises fast. It only sends "
+            "notifications: it does not trade, and an alert is not advice to buy.\n\n"
+            "Made by Tropdilee. Free and without warranty, under the MIT license."), parent=self.root)
+
+    def change_looks(self):
+        self.settings.update(theme=self.v_theme.get(), text_size=self.v_size.get())
+        self.use_text_size()
+        self.use_theme()
+        try:
+            save_settings(self.settings)
+        except OSError as e:
+            self.say(f"Could not remember this choice: {e}", ok=False)
+
+    def _build_fonts(self):
+        self.fonts = [tkfont.nametofont(n) for n in
+                      ("TkDefaultFont", "TkTextFont", "TkFixedFont", "TkMenuFont", "TkHeadingFont")]
+        # A copy does not keep the size: Tk mixes up pixels (negative) and points.
+        def bold(name, factor=1.0):
+            f = tkfont.nametofont(name).copy()
+            f.config(weight="bold", size=round(tkfont.nametofont(name).cget("size") * factor))
+            return f
+
+        self.title_font, self.alert_font = bold("TkDefaultFont", 1.1), bold("TkFixedFont")
+        self.fonts += [self.title_font, self.alert_font]
+        self.font_sizes = [f.cget("size") for f in self.fonts]
+
+    def use_text_size(self):
+        factor = TEXT_SIZES.get(self.settings["text_size"], 1.0)
+        for f, size in zip(self.fonts, self.font_sizes):
+            f.config(size=round(size * factor))
+
+    def use_theme(self):
+        global GREEN, ORANGE, RED, GREY, BLUE
+        old = (GREEN, ORANGE, RED, GREY, BLUE)
+        c = THEMES.get(self.settings["theme"], THEMES["light"])
+        GREEN, ORANGE, RED, GREY, BLUE = c["text"]
+        recolour = dict(zip(old, c["text"]))
+
+        style = ttk.Style(self.root)
+        style.configure(".", background=c["bg"], foreground=c["fg"], fieldbackground=c["field"],
+                        bordercolor=c["border"], lightcolor=c["light"], darkcolor=c["dark"],
+                        troughcolor=c["tab"], insertcolor=c["fg"], arrowcolor=c["fg"],
+                        selectbackground=c["select"], selectforeground="#ffffff")
+        style.map(".", foreground=[("disabled", c["off"])], background=[("disabled", c["bg"])])
+        for name in ("TButton", "TCombobox", "Vertical.TScrollbar"):
+            style.configure(name, background=c["button"])
+            style.map(name, background=[("disabled", c["bg"]), ("active", c["hover"])])
+        style.map("TCombobox", fieldbackground=[("readonly", c["field"])], foreground=[("readonly", c["fg"])],
+                  selectbackground=[("readonly", c["field"])], selectforeground=[("readonly", c["fg"])])
+        style.configure("TNotebook.Tab", background=c["tab"])
+        style.map("TNotebook.Tab", background=[("selected", c["bg"])],
+                  lightcolor=[("selected", c["light"]), ("!selected", c["tab"])],
+                  bordercolor=[("", c["border"])])
+        for name in ("TCheckbutton", "TRadiobutton"):
+            style.configure(name, indicatorbackground=c["field"], indicatorforeground=c["fg"])
+            style.map(name, background=[("active", c["hover"])],
+                      indicatorbackground=[("pressed", c["bg"])])
+
+        plain = {"background": c["field"], "foreground": c["fg"],
+                 "selectbackground": c["select"], "selectforeground": "#ffffff",
+                 "relief": "flat", "highlightthickness": 1,
+                 "highlightbackground": c["border"], "highlightcolor": c["border"]}
+        self.root.option_add("*TCombobox*Listbox.background", c["field"])
+        self.root.option_add("*TCombobox*Listbox.foreground", c["fg"])
+        self.root.config(background=c["bg"])
+        self.canvas.config(background=c["bg"])
+        self.txt.config(insertbackground=c["fg"], **plain)
+        self.txt.vbar.config(background=c["button"], activebackground=c["hover"], troughcolor=c["tab"],
+                             highlightthickness=0, relief="flat", borderwidth=1)
+        for box in self.list_box.values():
+            box.config(**plain)
+        for m in self.menus:
+            m.config(relief="flat", background=c["bg"], foreground=c["fg"], activebackground=c["select"],
+                     activeforeground="#ffffff", selectcolor=c["fg"])
+        for tag, colour in (("warn", ORANGE), ("err", RED), ("alert", GREEN), ("start", BLUE)):
+            self.txt.tag_config(tag, foreground=colour)
+
+        def walk(widget):
+            for w in widget.winfo_children():
+                if isinstance(w, ttk.Label) and str(w.cget("foreground")) in recolour:
+                    w.config(foreground=recolour[str(w.cget("foreground"))])
+                walk(w)
+        walk(self.root)
 
     # ------------------------------------------------------------- layout
 
@@ -231,7 +370,7 @@ class App:
         self.tabs.add(f, text="Overview & log")
         top = ttk.Frame(f)
         top.pack(fill="x", padx=6, pady=6)
-        self.lbl_service = ttk.Label(top, text="-", font=("TkDefaultFont", 11, "bold"))
+        self.lbl_service = ttk.Label(top, text="-", font=self.title_font)
         self.lbl_service.grid(row=0, column=0, sticky="w")
         self.lbl_rule = ttk.Label(top, text="")
         self.lbl_rule.grid(row=1, column=0, sticky="w")
@@ -252,10 +391,7 @@ class App:
         ttk.Checkbutton(bar, text="pause", variable=self.paused).pack(side="right")
         self.txt = ScrolledText(f, wrap="none", height=18, font="TkFixedFont", state="disabled")
         self.txt.pack(fill="both", expand=True, padx=6, pady=6)
-        self.txt.tag_config("warn", foreground=ORANGE)
-        self.txt.tag_config("err", foreground=RED)
-        self.txt.tag_config("alert", foreground=GREEN, font=("TkFixedFont", 10, "bold"))
-        self.txt.tag_config("start", foreground="#0d47a1")
+        self.txt.tag_config("alert", font=self.alert_font)          # use_theme() sets the colours
 
     def _build_settings(self, f):
         self.tabs.add(f, text="Settings")
@@ -265,7 +401,7 @@ class App:
         self.lbl_settings.pack(side="left")
         ttk.Button(bar, text="Save", command=self.save_settings_form).pack(side="right", padx=3)
         ttk.Button(bar, text="Reload", command=self.load_settings_form).pack(side="right", padx=3)
-        canvas = tk.Canvas(f, highlightthickness=0)
+        canvas = self.canvas = tk.Canvas(f, highlightthickness=0)
         scroll = ttk.Scrollbar(f, orient="vertical", command=canvas.yview)
         self.form_frame = ttk.Frame(canvas)
         self.form_frame.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
