@@ -39,7 +39,7 @@ TTY = "-t" if sys.stdin.isatty() else "-n"
 
 # What a remote device needs.
 REMOTE_FILES = ["scanner_core.py", "secrets_store.py", "scanner_admin.py", "scanner_headless.py",
-                "platform_support.py", "telegram_commands.py", "trend.py", "config_editor.py", "calibrate_threshold.py", "test_telegram.py",
+                "platform_support.py", "telegram_commands.py", "trend.py", "results.py", "config_editor.py", "calibrate_threshold.py", "test_telegram.py",
                 "crypto-scanner.service.template", "install_headless.sh", "README.md"]
 
 

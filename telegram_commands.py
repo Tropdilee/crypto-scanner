@@ -8,6 +8,7 @@ Control the scanner from Telegram.
     /follow BTC    alert sooner, and include it in the daily overview; /unfollow BTC
     /ignore BTC    no more alerts for it; /unignore BTC
     /lists         both lists
+    /results       what prices did after earlier alerts
 
 Alerts carry Follow and Ignore buttons that do the same.
 
@@ -45,7 +46,8 @@ HELP = ("/status - is it working, and with which settings\n"
         "/set 15 - alert at a rise of 15%\n"
         "/follow BTC, /unfollow BTC - alert sooner, and a daily overview\n"
         "/ignore BTC, /unignore BTC - no alerts for this coin\n"
-        "/lists - the coins you follow and ignore")
+        "/lists - the coins you follow and ignore\n"
+        "/results - what prices did after earlier alerts")
 
 
 def hide_token(text):
@@ -156,6 +158,7 @@ class CommandListener(threading.Thread):
         command, args = words[0].split("@")[0].lower(), words[1:]
         action = {"/status": self.do_status, "/on": self.do_on,
                   "/off": self.do_off, "/set": self.do_set, "/lists": self.do_lists,
+                  "/results": lambda args: self.scanner.results_text(),
                   **{f"/{verb}": (lambda a, v=verb: self.do_list(v, a)) for verb in LIST_VERBS}}.get(command)
         self.logger.info(f"Telegram command: {command if action else 'unknown or help'}")
         self.reply(action(args) if action else HELP)

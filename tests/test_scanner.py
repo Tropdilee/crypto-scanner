@@ -568,6 +568,82 @@ def test_overview():
     stop(sc)
 
 
+def test_results_measuring():
+    import results as R
+    at = 1000 * R.DAY_MS + 7 * R.HOUR_MS + 123                 # in the middle of a candle
+    first = at - at % R.STEP_MS
+    rows = [(first, 99.0, 0.1, 50.0),                          # holds the rise itself: must not count
+            (first + R.STEP_MS, 12.0, 9.0, 11.0),
+            (first + R.HOUR_MS, 30.0, 8.0, 20.0),              # ends after the first hour
+            (first + R.DAY_MS - R.STEP_MS, 9.0, 7.0, 8.0),
+            (first + R.DAY_MS, 99.0, 0.1, 77.0)]               # ends after 24 hours
+    assert R.after_alert(list(reversed(rows)), at, 10.0) == {
+        "price_1h": 11.0, "price_24h": 8.0, "high_24h": 30.0, "low_24h": 7.0}
+    assert R.after_alert(rows[2:3], at, 10.0)["price_1h"] == 10.0 and R.after_alert([], at, 10.0) == {}
+    ok("results: prices after 1 and 24 hours, without the rise itself")
+
+    sc = make_scanner({}, "measure")
+    now = datetime.now(timezone.utc)
+    for symbol, hours in (("AAA-EUR", 30), ("GONE-EUR", 29), ("NEW-EUR", 5)):
+        sc.db.put({"action": "alert", "symbol": symbol, "event_time": (now - timedelta(hours=hours)).isoformat(),
+                   "baseline_price": 8.0, "current_price": 10.0, "change_percent": 25.0, "message": "Window: 60 min (lowest)"})
+    time.sleep(2.8)
+
+    class Reply:
+        def __init__(self, status_code, rows):
+            self.status_code, self.json = status_code, lambda: rows
+
+        def raise_for_status(self):
+            assert self.status_code == 200
+
+    class Net:
+        down = True
+
+        def get(self, url, params=None, timeout=None):
+            if self.down:
+                raise OSError("exchange is down")
+            if "GONE" in url:
+                return Reply(400, {"errorCode": 205})
+            step = R.DAY_MS if params["interval"] == "1d" else R.STEP_MS
+            first = params["start"] - params["start"] % step + step
+            return Reply(200, [[ts, "10", "12", "9", "11", "1"] for ts in range(first, params["end"], step)])
+
+    m = R.Measurer(sc.exchange, sc.db_file, sc.logger, sc.db.put, sc.stop_event)
+    m.session = Net()
+    try:
+        m.round()
+        raise AssertionError("must report that the exchange is down")
+    except OSError:
+        pass
+    m.session.down = False
+    assert m.round() == 2, "one day old: two; the third must wait"
+    time.sleep(2.8)
+    assert m.round() == 0, "nothing is measured twice"
+    rows, waiting = R.load(sc.db_file)
+    assert waiting == 1 and [r["trend"] for r in rows] == ["sideways", None], rows
+    assert round(rows[0]["after_1h"]) == 10 and rows[1]["after_24h"] is None and rows[0]["window"] == 60
+    text = sc.results_text()
+    assert "1 measured" in text and "1 waiting" in text and "1 left out: no prices" in text, text
+    ok("results: measured a day later, retried after an outage, delisted coins do not block it")
+    stop(sc)
+
+
+def test_results_verdict():
+    import results as R
+
+    def alerts(trend, higher, lower, start=0):
+        return [{"symbol": f"{trend}{i}", "ms": start, "trend": trend, "after_1h": 1.0,
+                 "after_24h": 5.0 if i < higher else -5.0} for i in range(higher + lower)]
+
+    assert "Too early" in R.verdict([]) and "Too early" in R.verdict(alerts("rising", 29, 0) + alerts("falling", 0, 50))
+    assert "No clear difference" in R.verdict(alerts("rising", 20, 20) + alerts("falling", 18, 22))
+    assert "No clear difference" in R.verdict(alerts("rising", 40, 0) + alerts("sideways", 40, 0))
+    assert "seems to be a difference" in R.verdict(alerts("rising", 35, 5) + alerts("sideways", 15, 25))
+    repeat = [{"symbol": "A", "ms": h * R.HOUR_MS} for h in (0, 2, 23, 24, 30, 49)]
+    assert [a["ms"] // R.HOUR_MS for a in R.independent(repeat)] == [0, 24, 49]
+    ok("results: no verdict on few alerts or on a difference that can be chance")
+
+
 def test_list_commands():
     from telegram_commands import CommandListener
     sc = make_scanner({}, "listcmd")
@@ -588,7 +664,8 @@ def test_list_commands():
     assert "NOPE is not traded" in say("/follow nope") and sc.config["follow"] == ["AAA"]
     assert "Following: AAA" in say("/lists") and "For example: /ignore BTC" in say("/ignore")
     assert "off the follow list" in say("/unfollow AAA-EUR") and "Not on the follow list" in say("/unfollow AAA")
-    ok("commands: /follow, /unfollow and /lists; unknown coins are refused")
+    assert "0 measured" in say("/results") and "Too early" in say("/results")
+    ok("commands: /follow, /unfollow, /lists and /results; unknown coins are refused")
 
     assert press("ignore BBB", chat=666) is None and press("explode BBB") is None and sc.config["ignore"] == []
     assert "no more alerts" in press("ignore BBB") and net.sent[0] == {"callback_query_id": "7"}
@@ -657,7 +734,7 @@ def _admin(args, payload=None, folder=None):
 def _admin_copy(name):
     folder = os.path.join(WORKDIR, name)
     os.makedirs(folder, exist_ok=True)
-    for f in ("scanner_core.py", "platform_support.py", "telegram_commands.py", "trend.py", "secrets_store.py", "scanner_admin.py", "config_editor.py"):
+    for f in ("scanner_core.py", "platform_support.py", "telegram_commands.py", "trend.py", "results.py", "secrets_store.py", "scanner_admin.py", "config_editor.py"):
         shutil.copy(os.path.join(PROJECT, f), folder)
     return folder
 

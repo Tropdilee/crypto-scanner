@@ -102,6 +102,7 @@ Send these to your bot while the scanner runs:
 | `/follow BTC` | Alert sooner for this coin, and include it in the daily overview. Undo: `/unfollow BTC` |
 | `/ignore BTC` | No more alerts for this coin. Undo: `/unignore BTC` |
 | `/lists` | The coins you follow and ignore |
+| `/results` | What prices did after earlier alerts, split by trend |
 
 Each alert also has **Follow** and **Ignore** buttons that do the same.
 
@@ -124,7 +125,7 @@ Earlier alerts in 30 days: 3
 - Today is left out of the 7 days on purpose: the coin has just jumped, so otherwise nearly
   every alert would say "rising". Less than 5% either way is called sideways. Days run from
   midnight to midnight UTC, as on the exchange.
-- It describes the past. Whether it predicts anything has **not** been measured.
+- It describes the past. Whether it predicts anything is being measured, see below.
 - If the exchange does not answer within a few seconds, the alert is sent without it. Turn it
   off with `alert_trend`.
 - **Follow**: alerts from `follow_threshold_percent` (default 8%), also when little of the coin
@@ -132,6 +133,19 @@ Earlier alerts in 30 days: 3
   machine's clock, or `off`). No overview is sent while alerts are paused.
 - **Ignore**: never an alert. A coin is on one list at most; the last choice counts.
 - The lists are kept per device, in its `config.json`, and changes work without a restart.
+
+### Does the trend matter?
+
+A day after each alert the scanner looks up the price 1 and 24 hours later, and the trend at
+the time of the alert. `/results` in Telegram, or `./venv/bin/python results.py`, sums it up.
+
+- It gives no verdict before there are 30 alerts with a rising trend and 30 with a sideways or
+  falling one. After that it says whether the difference can be chance. That test is a rough
+  one: alerts on the same day often move together, so a small difference proves nothing.
+- Only alerts that fit the current threshold and window count (`results.py --all` shows every
+  one), and one per coin per 24 hours. Coins you ignore give no alerts, so they are not in it.
+- Prices are read from past 5-minute candles, so the scanner may be off in between. Fees and
+  spread are not included. Turn it off with `measure_results`.
 
 ## The manager window
 
@@ -223,6 +237,7 @@ scanner_desktop.py       launcher with popups and sound, for a desktop or laptop
 desktop_notify.py        popups and sound per operating system
 telegram_commands.py     commands and the buttons under alerts, from Telegram
 trend.py                 the trend in alerts and the daily overview, and coin names
+results.py               measures and sums up what prices did after alerts
 platform_support.py      processes, start at login and uptime per operating system
 
 scanner_admin.py         status, settings and on/off, used by the window locally and over SSH

@@ -39,6 +39,7 @@ FIELDS = [
     ("enable_telegram_alert", "Telegram alerts on? yes/no", "bool"),
     ("telegram_commands", "Listen to commands and buttons in Telegram? yes/no", "bool"),
     ("alert_trend", "Add the coin's 7-day trend to each alert? yes/no", "bool"),
+    ("measure_results", "Measure what the price did a day after each alert? yes/no", "bool"),
     ("follow_summary_time", "Daily overview of coins you follow at (HH:MM, or off)", "time"),
     ("enable_popup", "Desktop popups on? (desktop version only) yes/no", "bool"),
     ("enable_sound", "Sound on alert? (desktop version only) yes/no", "bool"),

@@ -27,6 +27,7 @@ import requests
 from websocket import WebSocketApp
 
 from platform_support import IS_MAC, IS_WINDOWS, PY_HINT, uptime_seconds
+import results
 from telegram_commands import CommandListener, hide_token
 from trend import TrendReader, base_coin, clean_coins, overview_line, trend_lines, MAX_LIST
 
@@ -122,6 +123,8 @@ DEFAULT_CONFIG = {
     "telegram_commands": True,
     # Add the coin's trend to each alert (one extra request per alert, see trend.py).
     "alert_trend": True,
+    # A day after each alert, look up what the price did (see results.py).
+    "measure_results": True,
     # Coins, not markets: "BTC". Ignored coins never alert. Followed coins alert at
     # their own, lower threshold and appear in a daily Telegram overview.
     "follow": [],
@@ -201,6 +204,14 @@ class ExchangeAdapter:
         """(url, params) for one candle per day, today's included."""
         raise NotImplementedError
 
+    def candles_request(self, symbol, interval, start_ms, end_ms):
+        """(url, params) for past candles. A day of 5m candles (288) fits in one answer."""
+        raise NotImplementedError
+
+    def parse_candles(self, payload):
+        """-> [(start_ms, high, low, close)]"""
+        return [(int(r[0]), float(r[2]), float(r[3]), float(r[4])) for r in payload]
+
     def parse_daily_candles(self, payload):
         """-> [(start_ms, high, close)]. Both exchanges use the same column order."""
         return [(int(r[0]), float(r[2]), float(r[4])) for r in payload]
@@ -228,6 +239,10 @@ class BinanceAdapter(ExchangeAdapter):
 
     def daily_candles_request(self, symbol, days):
         return f"{self.rest_url}/api/v3/klines", {"symbol": symbol, "interval": "1d", "limit": days}
+
+    def candles_request(self, symbol, interval, start_ms, end_ms):
+        return f"{self.rest_url}/api/v3/klines", {"symbol": symbol, "interval": interval, "limit": 1000,
+                                                  "startTime": start_ms, "endTime": end_ms}
 
     def parse_markets(self, payload, quote_asset):
         return {
@@ -269,6 +284,10 @@ class BitvavoAdapter(ExchangeAdapter):
 
     def daily_candles_request(self, symbol, days):
         return f"{self.rest_url}/{symbol}/candles", {"interval": "1d", "limit": days}
+
+    def candles_request(self, symbol, interval, start_ms, end_ms):
+        return f"{self.rest_url}/{symbol}/candles", {"interval": interval, "limit": 1000,
+                                                     "start": start_ms, "end": end_ms}
 
     def parse_markets(self, payload, quote_asset):
         return {
@@ -549,6 +568,9 @@ class DBWorker:
                     item["current_price"], item["change_percent"], item["message"],
                 ),
             )
+
+        elif item["action"] == "outcome":
+            results.save(cur, item)
 
     def _prune(self, conn):
         if self.retention_days <= 0:
@@ -917,6 +939,7 @@ class Scanner:
         """)
         cur.execute("CREATE INDEX IF NOT EXISTS idx_snapshots_symbol_time ON price_snapshots (symbol, event_time)")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_snapshots_time ON price_snapshots (event_time)")
+        cur.execute(results.TABLE)
         cur.execute("CREATE INDEX IF NOT EXISTS idx_alerts_time ON alerts (event_time)")
         conn.commit()
         conn.close()
@@ -1342,6 +1365,9 @@ class Scanner:
         finally:
             conn.close()
 
+    def results_text(self):
+        return results.summary(self.db_file, self.config["window_minutes"], self.config["alert_threshold_percent"])
+
     def status_text(self):
         config, running = self.config, time.monotonic() - self.started
         with self.symbols_lock:
@@ -1561,6 +1587,9 @@ class Scanner:
 
         threading.Thread(target=self.symbol_refresh_loop, name="symbol-refresh", daemon=True).start()
         threading.Thread(target=self.lists_loop, name="lists", daemon=True).start()
+        if self.config["measure_results"]:
+            measurer = results.Measurer(self.exchange, self.db_file, self.logger, self.db.put, self.stop_event)
+            threading.Thread(target=measurer.run, name="results", daemon=True).start()
 
         delay = self.config["reconnect_delay_seconds"]
         while not self.stop_event.is_set():
