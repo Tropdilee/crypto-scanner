@@ -93,6 +93,28 @@ def check_window():
     app.use_theme()
     root.update()
     assert size() == normal and G.GREY == grey and str(app.lbl_host.cget("foreground")) == grey
+    # About: one window however often it is asked for; the button opens Ko-fi, Escape closes it.
+    opened, real_open = [], G.webbrowser.open
+    G.webbrowser.open = opened.append
+    app.show_about()
+    about = app.about
+    app.show_about()
+    root.update()
+    assert app.about is about and about.winfo_viewable()
+    widgets = [about]
+    for w in widgets:
+        widgets.extend(w.winfo_children())
+    buttons = {w.cget("text"): w for w in widgets if w.winfo_class() == "TButton"}
+    buttons["Buy me a coffee (Ko-fi)"].invoke()
+    assert opened == [G.DONATE_URL] and about.winfo_exists(), opened
+    G.webbrowser.open = real_open
+    about.focus_force()
+    root.update()
+    about.event_generate("<Escape>")
+    root.update()
+    assert not about.winfo_exists()
+    app.show_about()
+    app.about.destroy()
     root.destroy()
     assert not failures, failures
     assert status and status["ok"] and status["service"]["running"], status
@@ -105,8 +127,8 @@ def check_window():
 
 def main():
     shutil.copytree(PROJECT, FOLDER, ignore=lambda d, names: [
-        n for n in names if n in ("venv", "archive", "tests", "docs", ".env", "config.json", "__pycache__")
-        or n.startswith(".git") or n.endswith((".db", ".log", ".docx", ".pid"))])
+        n for n in names if os.path.isdir(os.path.join(d, n))       # all of the scanner's code is in the top folder
+        or n in (".env", "config.json") or n.startswith(".git") or n.endswith((".db", ".log", ".docx", ".pid"))])
     with open(os.path.join(FOLDER, "config.json"), "w") as f:
         json.dump({"enable_telegram_alert": False, "log_to_console": False}, f)
     auto = sys.platform in ("win32", "darwin")

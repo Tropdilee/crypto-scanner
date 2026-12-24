@@ -196,6 +196,7 @@ class App:
         root.geometry("1000x820")
         root.minsize(800, 620)
         root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.about = None
         self._build_fonts()
         self._build()
         self._build_menu()
@@ -239,11 +240,35 @@ class App:
         self.root.config(menu=bar)
 
     def show_about(self):
-        messagebox.showinfo("About Crypto Scanner", (
-            f"Crypto Scanner {VERSION}\n\n"
-            "Watches crypto prices and tells you when a coin rises fast. It only sends "
-            "notifications: it does not trade, and an alert is not advice to buy.\n\n"
-            "Made by Tropdilee. Free and without warranty, under the MIT license."), parent=self.root)
+        if self.about and self.about.winfo_exists():
+            self.about.lift()
+            self.about.focus_force()
+            return
+        w = self.about = tk.Toplevel(self.root)
+        w.withdraw()                       # shown once it is in the right place
+        w.title("About Crypto Scanner")
+        w.transient(self.root)
+        w.resizable(False, False)
+        f = ttk.Frame(w, padding=20)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text=f"Crypto Scanner {VERSION}", font=self.title_font).pack(anchor="w")
+        for text in ("Watches crypto prices and tells you when a coin rises fast. It only sends "
+                     "notifications: it does not trade, and an alert is not advice to buy.",
+                     "Made by Tropdilee. Free and without warranty, under the MIT license."):
+            ttk.Label(f, text=text, wraplength=440, justify="left").pack(anchor="w", pady=(10, 0))
+        buttons = ttk.Frame(f)
+        buttons.pack(fill="x", pady=(20, 0))
+        ttk.Button(buttons, text="Buy me a coffee (Ko-fi)",
+                   command=lambda: webbrowser.open(DONATE_URL)).pack(side="left")
+        close = ttk.Button(buttons, text="Close", command=w.destroy)
+        close.pack(side="right")
+        w.bind("<Escape>", lambda e: w.destroy())
+        w.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - w.winfo_reqwidth()) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - w.winfo_reqheight()) // 3
+        w.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        w.deiconify()
+        close.focus_set()
 
     def change_looks(self):
         self.settings.update(theme=self.v_theme.get(), text_size=self.v_size.get())
