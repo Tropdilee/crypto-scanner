@@ -7,6 +7,7 @@ per combination, how often you would be alerted and what the price did next.
 It mirrors the live scanner:
   - rise is measured from the window's LOW (intra-minute wicks included), and
   - with require_new_high, the price must also be at the window's HIGH.
+With --falls it is the same rule upside down: from the window's high, at a new low.
 A close-only replay cannot see wicks, which is exactly what produced the
 "alert on a falling coin" problem, so this uses high/low as well.
 
@@ -14,6 +15,7 @@ Usage:
   ./venv/bin/python calibrate_threshold.py                 # exchange from config.json
   ./venv/bin/python calibrate_threshold.py --exchange binance
   ./venv/bin/python calibrate_threshold.py --coins 60 --days 21
+  ./venv/bin/python calibrate_threshold.py --falls         # fall alerts instead of rises
 
 Coins are sampled evenly across the whole volume ranking, not just the biggest,
 because the scanner watches every market and thin ones behave very differently.
@@ -142,7 +144,7 @@ def to_series(candles):
     return bars
 
 
-def simulate(bars, window, threshold, require_new_high):
+def simulate(bars, window, threshold, require_new_high, falls=False):
     """The live rule, minute by minute."""
     events, last = [], -10**9
     for i in range(window, len(bars)):
@@ -152,21 +154,24 @@ def simulate(bars, window, threshold, require_new_high):
         low = min(b[1] for b in w)
         high = max(b[0] for b in w)
         price = bars[i][2]
-        if low <= 0 or (price - low) / low * 100 < threshold:
+        if low <= 0:
             continue
-        if require_new_high and price < high:
+        size = (high - price) / high if falls else (price - low) / low
+        if size * 100 < threshold:
+            continue
+        if require_new_high and (price > low if falls else price < high):
             continue
         events.append(i)
         last = i
     return events
 
 
-def evaluate(series, window, threshold, require_new_high):
+def evaluate(series, window, threshold, require_new_high, falls=False):
     total, falling, h1, best, worst = 0, 0, [], [], []
     for bars in series:
         if len(bars) < window + 120:
             continue
-        for i in simulate(bars, window, threshold, require_new_high):
+        for i in simulate(bars, window, threshold, require_new_high, falls):
             total += 1
             price = bars[i][2]
             if i >= 60:
@@ -180,14 +185,14 @@ def evaluate(series, window, threshold, require_new_high):
     return total, falling, h1, best, worst
 
 
-def report(title, series, days, scale, require_new_high):
+def report(title, series, days, scale, require_new_high, falls=False):
     print(f"\n{title}")
     print(f"{'window':>7} {'thresh':>7} {'alerts/day':>11} {'down vs 1h':>11} "
           f"{'higher 1h':>10} {'median 1h':>10} {'best 1h':>8} {'worst 1h':>9}")
     print("-" * 80)
     for window in WINDOWS:
         for threshold in THRESHOLDS:
-            total, falling, h1, best, worst = evaluate(series, window, threshold, require_new_high)
+            total, falling, h1, best, worst = evaluate(series, window, threshold, require_new_high, falls)
             if not total:
                 print(f"{window:>6}m {threshold:>6.0f}% {0:>11.1f} {'-':>11} {'-':>10} {'-':>10} {'-':>8} {'-':>9}")
                 continue
@@ -217,6 +222,7 @@ def main():
     ap.add_argument("--days", type=int, default=14, help="days of history (default 14)")
     ap.add_argument("--no-new-high", action="store_true",
                     help="replay without require_new_high, to compare")
+    ap.add_argument("--falls", action="store_true", help="replay fall alerts instead of rises")
     args = ap.parse_args()
 
     ex = EXCHANGES[args.exchange]()
@@ -229,7 +235,8 @@ def main():
 
     print(f"{ex.name}: {len(universe)} {ex.quote} markets; sampling {len(sample)} across the "
           f"volume ranking, {args.days} days of 1m candles")
-    print(f"require_new_high: {'off' if args.no_new_high else 'on'} | cooldown {COOLDOWN_MIN} min/coin")
+    print(f"alerts on {'falls' if args.falls else 'rises'} | "
+          f"require_new_high: {'off' if args.no_new_high else 'on'} | cooldown {COOLDOWN_MIN} min/coin")
 
     liquid, thin = [], []
     for n, (market, vol) in enumerate(sample, 1):
@@ -243,9 +250,9 @@ def main():
 
     rnh = not args.no_new_high
     report(f"ALL MARKETS - alerts/day extrapolated to all {len(universe)} markets",
-           liquid + thin, args.days, scale, rnh)
+           liquid + thin, args.days, scale, rnh, args.falls)
     report(f"LIQUID ONLY (>= {LIQUID_EUR:,} {ex.quote}/day: {len(liquid)} of {len(sample)} sampled) "
-           f"- what min_quote_volume_24h={LIQUID_EUR} would leave you", liquid, args.days, scale, rnh)
+           f"- what min_quote_volume_24h={LIQUID_EUR} would leave you", liquid, args.days, scale, rnh, args.falls)
 
     print("Columns:")
     print("  alerts/day   - estimated for the whole scanner, not just the sample")

@@ -84,6 +84,10 @@ DEFAULT_CONFIG = {
     # produced about 120 alerts a day. Binance USDC pairs are calmer, so if you
     # switch exchange, re-run the calibration rather than keeping these numbers.
     "alert_threshold_percent": 15.0,
+    # "rises", "falls" or "both". A fall is the same rule upside down: against the
+    # highest price in the window, and at a new low.
+    "alert_on": "rises",
+    "fall_threshold_percent": 15.0,
     "window_minutes": 60,
     # "lowest" = rise against the lowest price in the window, which is what
     # "5% in 5 minutes" normally means.
@@ -147,12 +151,23 @@ DEFAULT_CONFIG = {
     "preemptive_reconnect_hours": 23,
 }
 
+RISE_SIGN, FALL_SIGN = "\U0001F4C8", "\U0001F4C9"      # a chart going up, and down
+
 # Picked up by a running scanner; everything else needs a restart.
-LIVE_KEYS = ("follow", "ignore", "follow_threshold_percent", "follow_summary_time")
+LIVE_KEYS = ("follow", "ignore", "follow_threshold_percent", "follow_summary_time",
+             "alert_on", "fall_threshold_percent")
+ALERT_ON = ("rises", "falls", "both")
+
+# In a crash hundreds of coins fall within minutes. After this many separate alerts
+# in ten minutes, the rest is combined into one message every two minutes.
+FALLS_SHOWN = 5
+FALLS_PERIOD_S = 600
+FALLS_EVERY_S = 120
 
 CONFIG_BOUNDS = {
     "follow_threshold_percent": (0.1, 100.0),
     "alert_threshold_percent": (0.1, 100.0),
+    "fall_threshold_percent": (0.1, 99.0),
     "window_minutes": (1, 1440),
     "store_every_seconds": (5, 3600),
     "snapshot_retention_days": (0, 3650),
@@ -380,6 +395,11 @@ def sanitize_config(config, logger=None):
         if logger:
             logger.warning("config.json: 'baseline_mode' must be 'lowest' or 'oldest'")
         clean["baseline_mode"] = DEFAULT_CONFIG["baseline_mode"]
+    clean["alert_on"] = clean["alert_on"].lower()
+    if clean["alert_on"] not in ALERT_ON:
+        if logger:
+            logger.warning(f"config.json: 'alert_on' must be one of {', '.join(ALERT_ON)}")
+        clean["alert_on"] = DEFAULT_CONFIG["alert_on"]
     # The editor offers '-' to clear the label; honour it here too, so writing it
     # straight into config.json does not produce a literal "[-]" prefix.
     if clean["alert_label"].strip().lower() in ("-", "none"):
@@ -470,6 +490,23 @@ def change_list(name, add=(), remove=(), config_file=CONFIG_FILE):
     config[other] = [c for c in config[other] if c not in add]       # never on both
     save_config(config, config_file)
     return config
+
+
+def _signed(config, rise, fall):
+    texts = {"rises": f"+{rise:g}%", "falls": f"-{fall:g}%"}
+    return texts.get(config["alert_on"]) or " or ".join(texts.values())
+
+
+def rule_text(config):
+    """'+15%', '-15%' or '+15% or -15%'"""
+    return _signed(config, config["alert_threshold_percent"], config["fall_threshold_percent"])
+
+
+def follow_text(config):
+    """The same for coins you follow, which never need more than the others."""
+    follow = config["follow_threshold_percent"]
+    return _signed(config, min(follow, config["alert_threshold_percent"]),
+                   min(follow, config["fall_threshold_percent"]))
 
 
 def warmup_note(config):
@@ -871,7 +908,12 @@ class Scanner:
         self.symbols_lock = threading.Lock()
         self.price_history = defaultdict(deque)
         self.last_store_ts = {}
-        self.last_alert_ts = {}
+        self.last_alert_ts = {}         # rises and falls each have their own pause per coin
+        self.last_fall_ts = {}
+        self.fall_times = deque()
+        self.held_falls = []            # waiting to go out as one message
+        self.held_since = 0.0
+        self.falls_lock = threading.Lock()
         self.session = requests.Session()
         self.rate_limiter = RateLimiter(self.config["max_alerts_per_minute"])
         self.throttled_alerts = 0
@@ -907,7 +949,7 @@ class Scanner:
         self.logger.info(
             f"{label} started | label={self.alert_label or '(none)'} "
             f"exchange={self.exchange.name} quote={self.config['quote_asset']} "
-            f"threshold={self.config['alert_threshold_percent']}% "
+            f"alert={rule_text(self.config)} "
             f"window={self.config['window_minutes']}min "
             f"baseline={self.config['baseline_mode']}"
         )
@@ -1017,6 +1059,7 @@ class Scanner:
                 self.price_history.pop(symbol, None)
                 self.last_store_ts.pop(symbol, None)
                 self.last_alert_ts.pop(symbol, None)
+                self.last_fall_ts.pop(symbol, None)
 
         if first_load:
             self.logger.info(f"Loaded {len(symbols)} {quote_asset} pairs")
@@ -1078,16 +1121,11 @@ class Scanner:
         while dq and dq[0][0] + PRICE_BUCKET_SECONDS <= cutoff:
             dq.popleft()
 
-        # Work out the baseline before adding the current price.
+        # Look at the window before adding the current price.
+        window = None
         if dq:
             window_full = (ts - dq[0][0]) >= window_s * 0.9
-            window_high = max(b[2] for b in dq)
-            if self.config["baseline_mode"] == "lowest":
-                baseline_price = min(b[1] for b in dq)
-            else:
-                baseline_price = dq[0][3]
-        else:
-            window_full, window_high, baseline_price = False, None, None
+            window = (min(b[1] for b in dq), max(b[2] for b in dq), dq[0][3])
 
         bucket_start = ts - (ts % PRICE_BUCKET_SECONDS)
         last = dq[-1] if dq else None
@@ -1113,30 +1151,40 @@ class Scanner:
             })
             self.last_store_ts[symbol] = event_time
 
-        if not baseline_price or baseline_price <= 0:
+        if window is None or (self.config["require_full_window"] and not window_full):
             return
-        if self.config["require_full_window"] and not window_full:
-            return
+        for fall, unwanted in ((False, "falls"), (True, "rises")):
+            if self.config["alert_on"] != unwanted:
+                self.check_move(fall, symbol, event_time, current_price, window, tick)
 
+    def check_move(self, fall, symbol, event_time, current_price, window, tick):
+        """One direction. `window` is its (lowest, highest, oldest) price, without the current one."""
+        low, high, oldest = window
+        if self.config["baseline_mode"] == "oldest":
+            baseline_price = oldest
+        else:
+            baseline_price = high if fall else low
         change_percent = ((current_price - baseline_price) / baseline_price) * 100
-        normal = self.config["alert_threshold_percent"]
+        size = -change_percent if fall else change_percent
+        normal = self.config["fall_threshold_percent" if fall else "alert_threshold_percent"]
         # Followed coins never need more than the others.
-        lower = min(normal, self.config["follow_threshold_percent"])
-        if change_percent < lower:
+        if size < min(normal, self.config["follow_threshold_percent"]):
             return
         coin = base_coin(symbol, self.config["quote_asset"])
         followed = coin in self.config["follow"]
-        if coin in self.config["ignore"] or (change_percent < normal and not followed):
+        if coin in self.config["ignore"] or (size < normal and not followed):
             return
         if self.is_paused():
             return
 
         # A bounce off a crash low can clear the threshold while the coin is still
-        # far below where it started. Requiring a new high rules that out.
-        if self.config["require_new_high"] and window_high is not None and current_price < window_high:
+        # far below where it started. Requiring a new high rules that out. For a fall
+        # it is the other way round: a price that only comes back from a spike.
+        if self.config["require_new_high"] and (current_price > low if fall else current_price < high):
             return
 
-        last_alert = self.last_alert_ts.get(symbol)
+        last_alerts = self.last_fall_ts if fall else self.last_alert_ts
+        last_alert = last_alerts.get(symbol)
         if last_alert and (event_time - last_alert).total_seconds() < self.config["min_alert_interval_seconds"]:
             return
 
@@ -1150,32 +1198,70 @@ class Scanner:
         if min_volume > 0 and quote_volume < min_volume and not followed:
             return
 
-        if not self.rate_limiter.allow():
+        # Combined falls are one message, so the cap below is not for them.
+        hold = fall and not followed and self.many_falls()
+        if not hold and not self.rate_limiter.allow():
             self.throttled_alerts += 1
             if self.throttled_alerts % 25 == 1:
                 self.logger.warning(
                     f"Hit the cap of {self.config['max_alerts_per_minute']} alerts/min; "
                     f"{self.throttled_alerts} alerts suppressed"
                 )
-            self.last_alert_ts[symbol] = event_time
+            last_alerts[symbol] = event_time
             return
 
-        self.emit_alert(symbol, event_time, baseline_price, current_price, change_percent, quote_volume)
+        self.emit_alert(symbol, event_time, baseline_price, current_price, change_percent, quote_volume, hold)
 
-    def emit_alert(self, symbol, event_time, baseline_price, current_price, change_percent, quote_volume):
+    def many_falls(self):
+        """Counts this fall. -> True when it should go into the combined message"""
+        now = time.monotonic()
+        while self.fall_times and now - self.fall_times[0] > FALLS_PERIOD_S:
+            self.fall_times.popleft()
+        self.fall_times.append(now)
+        return len(self.fall_times) > FALLS_SHOWN
+
+    def flush_falls(self, force=False):
+        """Sends the falls that were held back as one message. -> True if it did"""
+        with self.falls_lock:
+            if not self.held_falls or (not force and time.monotonic() - self.held_since < FALLS_EVERY_S):
+                return False
+            held, self.held_falls = self.held_falls, []
+        if self.is_paused():
+            return False
+        # Smallest fall first, so the biggest one per coin is what stays.
+        biggest = {a["coin"]: a for a in sorted(held, key=lambda a: -a["change_percent"])}
+        falls = sorted(biggest.values(), key=lambda a: a["change_percent"])
         tag = f"[{self.alert_label}] " if self.alert_label else ""
+        title = f"{tag}{len(falls)} more coin{'s' if len(falls) > 1 else ''} fell fast"
+        lines = [f"{a['coin']} {a['change_percent']:.1f}% to {a['current_price']:.6g}" for a in falls]
+        text = (f"{FALL_SIGN} {title}\nWithin {self.config['window_minutes']} min, "
+                f"prices in {self.config['quote_asset']}:\n" + "\n".join(lines[:60]))
+        if len(lines) > 60:
+            text += f"\n... and {len(lines) - 60} more."
+        text += "\n(One message, because many coins are falling at once.)"
+        self.logger.info(f"Combined {len(falls)} falls into one message")
+        for sink in self.sinks:
+            sink.send({"symbol": "SCANNER", "text": text, "title": title, "body": ", ".join(lines[:3]),
+                       "change_percent": falls[0]["change_percent"]})
+        return True
+
+    def emit_alert(self, symbol, event_time, baseline_price, current_price, change_percent, quote_volume,
+                   hold=False):
+        fall = change_percent < 0
+        tag = f"[{self.alert_label}] " if self.alert_label else ""
+        mode = self.config["baseline_mode"]
         text = (
             f"{tag}{self.exchange.name.capitalize()} alert\n"
             f"Quote: {self.config['quote_asset']}\n"
             f"Symbol: {symbol}\n"
-            f"Rise: {change_percent:.2f}%\n"
-            f"Window: {self.config['window_minutes']} min ({self.config['baseline_mode']})\n"
+            f"{'Fall' if fall else 'Rise'}: {abs(change_percent):.2f}%\n"
+            f"Window: {self.config['window_minutes']} min ({'highest' if fall and mode == 'lowest' else mode})\n"
             f"From: {baseline_price:.8f}\n"
             f"To: {current_price:.8f}"
         )
         coin = base_coin(symbol, self.config["quote_asset"])
         if coin in self.config["follow"]:
-            text += f"\nYou follow {coin} (alerts from +{self.follow_threshold():g}%)"
+            text += f"\nYou follow {coin} (alerts from {follow_text(self.config)})"
         alert = {
             "symbol": symbol,
             "coin": coin,
@@ -1184,13 +1270,20 @@ class Scanner:
             "current_price": current_price,
             "change_percent": change_percent,
             "quote_volume": quote_volume,
-            "title": f"{tag}{symbol}  +{change_percent:.2f}%",
+            "title": f"{tag}{symbol}  {change_percent:+.2f}%",
             "body": f"{baseline_price:.8f} -> {current_price:.8f} in {self.config['window_minutes']} min",
-            "text": text,
+            # Only in the message: not every console and log viewer can show it.
+            "text": f"{FALL_SIGN if fall else RISE_SIGN} {text}",
         }
         self.logger.info(text.replace("\n", " | "))
-        for sink in ([self.relay] if self.relay else self.sinks):
-            sink.send(alert)
+        if hold:
+            with self.falls_lock:
+                if not self.held_falls:
+                    self.held_since = time.monotonic()
+                self.held_falls.append(alert)
+        else:
+            for sink in ([self.relay] if self.relay else self.sinks):
+                sink.send(alert)
         self.db.put({
             "action": "alert",
             "symbol": symbol,
@@ -1200,7 +1293,7 @@ class Scanner:
             "change_percent": change_percent,
             "message": text,
         })
-        self.last_alert_ts[symbol] = event_time
+        (self.last_fall_ts if fall else self.last_alert_ts)[symbol] = event_time
 
     # ---------- Telegram commands ----------
 
@@ -1253,23 +1346,37 @@ class Scanner:
         return f"Alerts are off until {until:%H:%M}" + (f" on {until:%d %b}." if left > 43200 else ".")
 
     def set_threshold(self, percent):
+        """
+        15 is a rise, -10 a fall; asking for one also turns those alerts on.
+        -> what is wrong, or ''
+        """
+        fall = percent < 0
+        key, unwanted = (("fall_threshold_percent", "rises") if fall else ("alert_threshold_percent", "falls"))
+        low, high = CONFIG_BOUNDS[key]
+        if not low <= abs(percent) <= high:
+            return f"it must be between {low:g} and {high:g}" + (" for a fall" if fall else "")
+        changes = {key: abs(percent)}
+        if self.config["alert_on"] == unwanted:
+            changes["alert_on"] = "both"
+        return self.change_settings(changes)
+
+    def rule_text(self):
+        return rule_text(self.config)
+
+    def follow_text(self):
+        return follow_text(self.config)
+
+    def change_settings(self, changes):
         """Used at once and saved for the next start. -> what is wrong, or ''"""
-        low, high = CONFIG_BOUNDS["alert_threshold_percent"]
-        if not low <= percent <= high:
-            return f"it must be between {low:g} and {high:g}"
         try:
             # From the file, so settings saved in the manager window are kept.
-            save_config({**read_config_strict(self.config_file, self.logger),
-                         "alert_threshold_percent": percent}, self.config_file)
+            save_config({**read_config_strict(self.config_file, self.logger), **changes}, self.config_file)
         except (OSError, ValueError) as e:
             return f"config.json could not be saved ({e})"
-        self.config["alert_threshold_percent"] = percent
+        self.config.update(changes)
         return ""
 
     # ---------- follow and ignore ----------
-
-    def follow_threshold(self):
-        return min(self.config["alert_threshold_percent"], self.config["follow_threshold_percent"])
 
     def coins(self):
         """Every coin on this exchange right now; empty until the market list is loaded."""
@@ -1305,6 +1412,7 @@ class Scanner:
         reader = TrendReader(self.exchange, self.logger)
         while not self.stop_event.wait(5):
             try:
+                self.flush_falls()
                 self.reload_lists()
                 self.send_overview_if_due(reader)
             except Exception as e:
@@ -1366,7 +1474,8 @@ class Scanner:
             conn.close()
 
     def results_text(self):
-        return results.summary(self.db_file, self.config["window_minutes"], self.config["alert_threshold_percent"])
+        return results.summary(self.db_file, self.config["window_minutes"], self.config["alert_threshold_percent"],
+                               self.config["fall_threshold_percent"])
 
     def status_text(self):
         config, running = self.config, time.monotonic() - self.started
@@ -1375,14 +1484,14 @@ class Scanner:
         silent = time.monotonic() - self.last_tick
         lines = [f"Scanner running for {self._format_duration(running)} on {socket.gethostname()}",
                  self.pause_text(),
-                 f"Alert: +{config['alert_threshold_percent']:g}% within {config['window_minutes']} min",
+                 f"Alert: {rule_text(config)} within {config['window_minutes']} min",
                  f"Markets: {markets} {config['quote_asset']} on {self.exchange.name.capitalize()}"]
         lines.append("Prices: coming in" if silent < 60 else
                      f"Prices: NONE for {self._format_duration(silent)}, check the connection")
         fill = config["window_minutes"] * 60 * 0.9 - running
         if config["require_full_window"] and fill > 0:
             lines.append(f"Warming up: no alerts for another {self._format_duration(fill)}")
-        lines.append(f"Following {len(config['follow'])} coins (from +{self.follow_threshold():g}%), "
+        lines.append(f"Following {len(config['follow'])} coins (from {follow_text(config)}), "
                      f"ignoring {len(config['ignore'])}")
         try:
             lines.append(f"Alerts in the last 24 hours: {self.count_alerts(1)}")
@@ -1438,7 +1547,7 @@ class Scanner:
             f"Cause: {cause}\n"
             f"Exchange: {self.exchange.name}\n"
             f"Tracking: {pairs} {self.config['quote_asset']} markets\n"
-            f"Alert: +{self.config['alert_threshold_percent']}% within "
+            f"Alert: {rule_text(self.config)} within "
             f"{self.config['window_minutes']} min\n"
             + (f"{self.pause_text()} Send /on to turn them on.\n" if self.is_paused() else "") +
             f"Time: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')} UTC"
@@ -1611,6 +1720,7 @@ class Scanner:
             if self.stop_event.wait(delay):
                 break
 
+        self.flush_falls(force=True)
         if self.relay:
             self.relay.stop()           # first, so its last alerts still reach the channels
         for sink in self.sinks:

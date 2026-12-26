@@ -127,7 +127,7 @@ def test_alert_rule():
     time.sleep(0.3)
     assert len(Collect.got) == 1, Collect.got
     assert Collect.got[0]["title"] == "[PI] AAA-EUR  +6.00%"
-    assert Collect.got[0]["text"].startswith("[PI] Bitvavo alert")
+    assert Collect.got[0]["text"].startswith(C.RISE_SIGN + " [PI] Bitvavo alert")
     ok("a real breakout alerts, tagged [PI] and named Bitvavo")
     stop(sc)
 
@@ -644,6 +644,118 @@ def test_results_verdict():
     ok("results: no verdict on few alerts or on a difference that can be chance")
 
 
+def test_falls():
+    Collect.got = []
+    sc = make_scanner({"window_minutes": 5, "min_alert_interval_seconds": 3600, "min_quote_volume_24h": 1000,
+                       "alert_threshold_percent": 15, "fall_threshold_percent": 10, "follow_threshold_percent": 8,
+                       "max_alerts_per_minute": 100}, "falls", sinks=[Collect])
+    sc.tracked_symbols = {"AAA-EUR"} | {f"C{i}-EUR" for i in range(80)}
+
+    def move(*prices, symbol="AAA-EUR", fresh=True, volume="1e9"):
+        """Five minutes at 1.0, then these prices ten seconds apart. -> the alerts"""
+        Collect.got = []
+        if fresh:
+            sc.last_alert_ts.clear()
+            sc.last_fall_ts.clear()
+            sc.fall_times.clear()
+        sc.price_history.clear()
+        for i, price in enumerate([1.0] * 40 + list(prices)):
+            t = T0 + timedelta(seconds=i * 10)
+            sc.process_ticker({"symbol": symbol, "price": str(price), "quote_volume": volume,
+                               "event_time_ms": int(t.timestamp() * 1000)})
+        time.sleep(0.2)
+        return Collect.got
+
+    assert D["alert_on"] == "rises" and sc.rule_text() == "+15%"
+    assert move(0.5) == [], "falls are off unless asked for"
+    sc.config["alert_on"] = "both"
+    assert sc.rule_text() == "+15% or -10%" and sc.follow_text() == "+8% or -8%"
+    assert move(0.91) == [] and move(0.88, volume="5") == []
+    alert, = move(0.88)
+    assert alert["title"] == "[PI] AAA-EUR  -12.00%" and alert["change_percent"] < 0
+    assert alert["text"].startswith(C.FALL_SIGN) and "\nFall: 12.00%\nWindow: 5 min (highest)" in alert["text"], alert
+    alert, = move(1.2)
+    assert alert["text"].startswith(C.RISE_SIGN) and "\nRise: 20.00%\nWindow: 5 min (lowest)" in alert["text"], alert
+    ok("falls: off by default, own percentage, recognisable, and rises look the same as before")
+
+    assert move(1.5, 1.2) and [a["change_percent"] > 0 for a in Collect.got] == [True], "coming back from a spike is no fall"
+    assert [a["change_percent"] > 0 for a in move(0.8, 0.98)] == [False], "a bounce is no rise"
+    assert [a["change_percent"] > 0 for a in move(0.8, 0.7, 1.3)] == [False, True], "one alert per coin per direction"
+    assert move(0.7, fresh=False) == []
+    sc.config["alert_on"] = "falls"
+    assert move(1.5) == [] and len(move(0.8)) == 1 and sc.rule_text() == "-10%"
+    sc.config["follow"] = ["AAA"]
+    assert "alerts from -8%" in move(0.91, volume="5")[0]["text"]
+    sc.config["follow"], sc.config["ignore"] = [], ["AAA"]
+    assert move(0.5) == []
+    sc.config["ignore"] = []
+    ok("falls: spikes and bounces are filtered, follow and ignore work for falls too")
+
+    sc.fall_times.clear()
+    crash = []
+    for i in range(80):
+        crash += list(move(0.85 - i / 1000, symbol=f"C{i}-EUR", fresh=False)) if i < 7 else []
+        if i >= 7:
+            sc.emit_alert(f"C{i}-EUR", T0, 1.0, 0.85 - i / 1000, -15 - i / 10, 1e9, hold=True)
+    assert len(crash) == C.FALLS_SHOWN, len(crash)
+    Collect.got = []
+    assert not sc.flush_falls(), "first wait for more"
+    assert sc.flush_falls(force=True) and not sc.flush_falls(force=True)
+    time.sleep(0.2)
+    one, = Collect.got
+    assert "75 more coins fell fast" in one["title"] and "\nC79 -22.9% to 0.771\nC78 " in one["text"], one
+    assert "... and 15 more." in one["text"] and len(one["text"]) < 4096
+    time.sleep(2.5)
+    assert sc.count_alerts(36500) >= 80, "combined falls are stored and measured too"
+    sc.held_falls = [{"coin": "X"}]
+    sc.pause()
+    assert not sc.flush_falls(force=True) and not sc.held_falls
+    ok("falls: in a crash five separate alerts, then one message for all the others")
+    stop(sc)
+
+
+def test_fall_settings():
+    from telegram_commands import CommandListener
+    assert C.sanitize_config({"alert_on": "BOTH"})["alert_on"] == "both"
+    assert C.sanitize_config({"alert_on": 5, "fall_threshold_percent": 100})["alert_on"] == "rises"
+    sc = make_scanner({"alert_threshold_percent": 15}, "fallset")
+    bot = CommandListener(sc, "1:x", "555")
+    assert "start at +15%. " in bot.do_set([]) and "/set -10" in bot.do_set([])
+    assert "+15% or -10% within" in bot.do_set(["-10"]) and "was +15% or -10%" in bot.do_set(["-10%"])
+    saved = C.load_config()
+    assert (saved["alert_on"], saved["fall_threshold_percent"], saved["alert_threshold_percent"]) == ("both", 10.0, 15.0)
+    assert "still +15% or -10%" in bot.do_set(["-100"]) and "still" in bot.do_set(["0"])
+    assert "at -10% within" in bot.do_alerts(["falls"]) and "/alerts both" in bot.do_alerts([])
+    assert "/alerts both" in bot.do_alerts(["sideways"]) and C.load_config()["alert_on"] == "falls"
+    assert "+20% or -10%" in bot.do_set(["20"]), "asking for a rise turns rises on"
+    assert "Alert: +20% or -10% within" in sc.status_text()
+    ok("commands: /set -10 and /alerts work at once, are saved, and refuse nonsense")
+
+    C.save_config({**C.load_config(), "alert_on": "rises"})     # as the manager window does
+    os.utime("config.json", (1, 1))
+    sc.reload_lists()
+    assert sc.config["alert_on"] == "rises"
+    ok("rises, falls or both can be changed without a restart")
+    stop(sc)
+
+
+def test_fall_results():
+    import results as R
+    sc = make_scanner({}, "fallresults")
+    now = datetime.now(timezone.utc)
+    for i, change in enumerate((20.0, 16.0, -18.0, -12.0)):
+        sc.db.put({"action": "alert", "symbol": f"S{i}-EUR", "event_time": (now - timedelta(days=3)).isoformat(),
+                   "baseline_price": 1.0, "current_price": 1.0, "change_percent": change, "message": "Window: 60 min (x)"})
+        sc.db.put({"action": "outcome", "alert_id": i + 1, "trend": "rising", "price_1h": 1.1, "price_24h": 1.2})
+    time.sleep(2.8)
+    text = R.summary(sc.db_file, 60, 15.0, 15.0)
+    assert "After a rise (+15% within 60 min): 2 measured" in text, text
+    assert "After a fall (-15% within 60 min): 1 measured" in text and "1 left out: made with other" in text, text
+    assert "After a fall (all settings): 2 measured" in R.summary(sc.db_file)
+    ok("results: what follows a fall is kept apart from what follows a rise")
+    stop(sc)
+
+
 def test_list_commands():
     from telegram_commands import CommandListener
     sc = make_scanner({}, "listcmd")
@@ -755,6 +867,9 @@ def test_admin_settings():
     r = _admin(["set-config"], {"changes": {"follow_summary_time": "soon"}}, folder)
     assert not r["ok"] and r["config"]["follow_summary_time"] == "07:30", r
     g = _admin(["get-config"], folder=folder)
+    assert g["choices"]["alert_on"] == ["rises", "falls", "both"]
+    s = _admin(["set-config"], {"changes": {"alert_on": "sideways"}}, folder)
+    assert not s["ok"] and s["config"]["alert_on"] == "rises", s
     assert g["ok"] and len(g["fields"]) >= 25 and "exchange" in g["choices"]
     assert r["warmup"] == "No alerts for about 27 minutes while the window fills.", r["warmup"]
     ok("settings: refused values keep their current value; the window gets the full form")

@@ -13,7 +13,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 try:
-    from scanner_core import (CONFIG_FILE, DEFAULT_CONFIG, CONFIG_BOUNDS,
+    from scanner_core import (ALERT_ON, CONFIG_FILE, DEFAULT_CONFIG, CONFIG_BOUNDS,
                            EXCHANGES, sanitize_config)
 except ImportError:
     print("ERROR: scanner_core.py must sit in the same folder as this editor.")
@@ -23,12 +23,14 @@ FIELDS = [
     ("exchange", "Exchange to read prices from", "choice"),
     ("quote_asset", "Quote asset (EUR on Bitvavo, USDC on Binance)", "text"),
     ("alert_label", "Label in front of alerts, eg PI or DESKTOP ('-' to clear)", "label"),
+    ("alert_on", "Alert on 'rises', 'falls' or 'both'", "choice"),
     ("alert_threshold_percent", "Rise in % that triggers an alert", "float"),
-    ("follow_threshold_percent", "Rise in % that triggers an alert for coins you follow", "float"),
+    ("fall_threshold_percent", "Fall in % that triggers an alert", "float"),
+    ("follow_threshold_percent", "Rise or fall in % that triggers an alert for coins you follow", "float"),
     ("window_minutes", "Time window in minutes", "int"),
-    ("baseline_mode", "Compare against 'lowest' (lowest in window) or 'oldest'", "choice"),
+    ("baseline_mode", "Compare against 'lowest' in the window (for falls: the highest) or 'oldest'", "choice"),
     ("require_full_window", "Only alert once the window is full? yes/no", "bool"),
-    ("require_new_high", "Only alert at a new window high? (blocks dead-cat bounces) yes/no", "bool"),
+    ("require_new_high", "Only alert at a new window high, or low for falls? (blocks bounces) yes/no", "bool"),
     ("min_quote_volume_24h", "Minimum 24h volume in the quote asset (0 = off)", "float"),
     ("max_alerts_per_minute", "Maximum alerts per minute (all coins together)", "int"),
     ("min_alert_interval_seconds", "Minimum seconds between alerts for one coin", "int"),
@@ -58,6 +60,7 @@ FIELDS = [
 ]
 
 CHOICES = {"baseline_mode": ("lowest", "oldest"),
+           "alert_on": ALERT_ON,
            "exchange": tuple(sorted(EXCHANGES))}
 SERVICE_NAME = "crypto-scanner.service"
 

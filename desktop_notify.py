@@ -151,6 +151,6 @@ class DesktopNotifier(Notifier):
                 self.popup(alert["title"], alert["body"])
             return
         # During a wave of pumps, show one summary instead of stacking thirty popups.
-        top = sorted(batch, key=lambda a: a["change_percent"], reverse=True)[:self.max_popups]
-        summary = ", ".join(f"{a['symbol']} +{a['change_percent']:.1f}%" for a in top)
+        top = sorted(batch, key=lambda a: abs(a["change_percent"]), reverse=True)[:self.max_popups]
+        summary = ", ".join(f"{a['symbol']} {a['change_percent']:+.1f}%" for a in top)
         self.popup(f"{len(batch)} alerts", f"{summary} ... and {len(batch) - len(top)} more")

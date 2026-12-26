@@ -1,7 +1,7 @@
 # Crypto scanner (Bitvavo / Binance)
 
 Watches every spot market on an exchange and sends you a Telegram message (and,
-on a desktop, a popup) when a coin rises fast: by default +15% within 60 minutes.
+on a desktop, a popup) when a coin rises fast: by default +15% within 60 minutes. It can watch for fast falls too.
 Runs on your own computer, on a Raspberry Pi or any always-on Linux machine, or
 both, managed from one window.
 
@@ -98,7 +98,8 @@ Send these to your bot while the scanner runs:
 | `/status` | Is it working, with which settings, and how many alerts in the last 24 hours |
 | `/off` | Pause alerts. `/off 10` pauses them for 10 minutes |
 | `/on` | Alerts on again, without waiting for the window to fill |
-| `/set 15` | Alert at a rise of 15%. Saved, and used at once |
+| `/set 15` | Alert at a rise of 15%, and `/set -10` at a fall of 10%. Saved, and used at once |
+| `/alerts both` | Alert on `rises`, `falls` or `both` |
 | `/follow BTC` | Alert sooner for this coin, and include it in the daily overview. Undo: `/unfollow BTC` |
 | `/ignore BTC` | No more alerts for this coin. Undo: `/unignore BTC` |
 | `/lists` | The coins you follow and ignore |
@@ -128,11 +129,24 @@ Earlier alerts in 30 days: 3
 - It describes the past. Whether it predicts anything is being measured, see below.
 - If the exchange does not answer within a few seconds, the alert is sent without it. Turn it
   off with `alert_trend`.
-- **Follow**: alerts from `follow_threshold_percent` (default 8%), also when little of the coin
+- **Follow**: alerts from `follow_threshold_percent` (default 8%, up or down), also when little of the coin
   is traded, and a daily overview in Telegram at `follow_summary_time` (default 09:00 on that
   machine's clock, or `off`). No overview is sent while alerts are paused.
 - **Ignore**: never an alert. A coin is on one list at most; the last choice counts.
 - The lists are kept per device, in its `config.json`, and changes work without a restart.
+
+### Fast falls
+
+Off by default. Turn them on with `/alerts both` in Telegram, or `alert_on` in Settings
+(`rises`, `falls` or `both`). Falls have their own percentage: `fall_threshold_percent`.
+
+- The rule is the one for rises, upside down: against the **highest** price in the window, and
+  only at a new low, so a coin that just comes back from a spike gives no alert.
+- An alert starts with 📈 or 📉. A coin can give one alert of each kind per hour.
+- When the whole market crashes you get five separate alerts, and after that one combined message
+  every two minutes. Coins you follow always get their own alert.
+- `/results` measures falls apart from rises. A fast fall is not a signal to buy or to sell: it
+  can go on falling.
 
 ### Does the trend matter?
 
@@ -161,7 +175,8 @@ the time of the alert. `/results` in Telegram, or `./venv/bin/python results.py`
   refreshed only when that file changes. It reads the file and is not wired into the
   scanner, so closing the window never affects the scanner.
 - **Settings**: every value from `config.json`, checked by the device itself; values it
-  refuses keep their current value. Changes apply after a restart, except the follow settings.
+  refuses keep their current value. Changes apply after a restart, except the settings for
+  follow and for falls.
 - **Telegram**: new details are encrypted on the device they are for. For a remote
   device they travel over SSH on stdin, never on a command line. Only the last 4
   characters are ever shown.
@@ -180,7 +195,8 @@ Prefer the terminal? `./venv/bin/python config_editor.py` edits the same setting
 
 Every market streams its price about once a second over one WebSocket connection, so the
 exchange's rate limits are never close. For each market the scanner keeps a rolling
-window (default 60 minutes) and alerts when **all** of these hold:
+window (default 60 minutes) and alerts on a rise when **all** of these hold (for falls, see
+[Fast falls](#fast-falls)):
 
 - the coin is not on your ignore list;
 - the price is at least the threshold (default 15%, or 8% for a coin you follow) above the
@@ -220,6 +236,7 @@ measure again rather than keeping the numbers:
 ```bash
 ./venv/bin/python calibrate_threshold.py                     # exchange from config.json
 ./venv/bin/python calibrate_threshold.py --exchange binance --coins 60 --days 21
+./venv/bin/python calibrate_threshold.py --falls             # the same for fast falls
 ```
 
 It replays the scanner's exact rule over real one-minute candles (wicks included) on

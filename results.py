@@ -194,21 +194,33 @@ def verdict(alerts):
     return f"There seems to be a difference: {numbers}. Chance is unlikely, but the past is no promise."
 
 
-def summary(db_file, window=None, threshold=None):
-    """window and threshold: only alerts that fit these settings; None for all."""
+def summary(db_file, window=None, threshold=None, fall_threshold=None):
+    """window and thresholds: only alerts that fit these settings; None for all."""
     everything, waiting = load(db_file)
     usable = [a for a in everything if a["after_24h"] is not None and a["trend"]]
-    fitting = [a for a in usable if (window is None or a["window"] == window)
-               and (threshold is None or a["rise"] >= threshold)]
-    alerts = independent(fitting)
-    settings = "all settings" if window is None else f"+{threshold:g}% within {window} min"
-    lines = [f"After an alert ({settings}): {len(alerts)} measured"]
-    lines += [_line(label, group) for label in LABELS
-              for group in [[a for a in alerts if a["trend"] == label]] if group]
-    lines.append(verdict(alerts))
+    # Never mixed: what follows a rise says nothing about what follows a fall.
+    rises, falls = [a for a in usable if a["rise"] >= 0], [a for a in usable if a["rise"] < 0]
+    parts = [("a rise" if falls else "an alert", "+", rises, threshold)] if rises or not falls else []
+    if falls:
+        parts.append(("a fall", "-", falls, fall_threshold))
+    lines, other, again = [], 0, 0
+    for name, sign, group, limit in parts:
+        fitting = [a for a in group if (window is None or a["window"] == window)
+                   and (limit is None or abs(a["rise"]) >= limit)]
+        alerts = independent(fitting)
+        other, again = other + len(group) - len(fitting), again + len(fitting) - len(alerts)
+        settings = "all settings" if window is None else f"{sign}{limit:g}% within {window} min"
+        if lines:
+            lines.append("")
+        lines.append(f"After {name} ({settings}): {len(alerts)} measured")
+        lines += [_line(label, same) for label in LABELS
+                  for same in [[a for a in alerts if a["trend"] == label]] if same]
+        lines.append(verdict(alerts))
+    if len(parts) > 1:
+        lines.append("")
     notes = [(waiting, "waiting: an alert is measured after 24 hours"),
-             (len(usable) - len(fitting), "left out: made with other settings"),
-             (len(fitting) - len(alerts), "left out: same coin again within 24 hours"),
+             (other, "left out: made with other settings"),
+             (again, "left out: same coin again within 24 hours"),
              (len(everything) - len(usable), "left out: no prices available")]
     lines += [f"{n} {text}" for n, text in notes if n]
     lines.append("Fees not included. No advice.")
@@ -223,7 +235,8 @@ def main():
         sys.exit("No database here yet: the scanner has not run on this computer.")
     for name in files:
         print(f"{name}\n" + (summary(name) if "--all" in sys.argv else
-              summary(name, config["window_minutes"], config["alert_threshold_percent"])) + "\n")
+              summary(name, config["window_minutes"], config["alert_threshold_percent"],
+                      config["fall_threshold_percent"])) + "\n")
 
 
 if __name__ == "__main__":

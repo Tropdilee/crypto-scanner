@@ -41,7 +41,7 @@ from secrets_store import mask, validate  # noqa: E402  (no encryption happens i
 SETTINGS_FILE = os.path.expanduser("~/.config/crypto-scanner-gui/settings.json")
 DEFAULTS = {"host": "", "user": "", "folder": "crypto-scanner", "log_lines": 300,
             "poll_seconds": 2, "manage": "local", "theme": "light", "text_size": "normal"}
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 GUIDE_URL = "https://github.com/Tropdilee/crypto-scanner#readme"
 DONATE_URL = "https://ko-fi.com/tropdilee"
 STATUS_EVERY_S = 60
@@ -252,7 +252,7 @@ class App:
         f = ttk.Frame(w, padding=20)
         f.pack(fill="both", expand=True)
         ttk.Label(f, text=f"Crypto Scanner {VERSION}", font=self.title_font).pack(anchor="w")
-        for text in ("Watches crypto prices and tells you when a coin rises fast. It only sends "
+        for text in ("Watches crypto prices and tells you when a coin rises or falls fast. It only sends "
                      "notifications: it does not trade, and an alert is not advice to buy.",
                      "Made by Tropdilee. Free and without warranty, under the MIT license."):
             ttk.Label(f, text=text, wraplength=440, justify="left").pack(anchor="w", pady=(10, 0))
@@ -340,7 +340,7 @@ class App:
         for m in self.menus:
             m.config(relief="flat", background=c["bg"], foreground=c["fg"], activebackground=c["select"],
                      activeforeground="#ffffff", selectcolor=c["fg"])
-        for tag, colour in (("warn", ORANGE), ("err", RED), ("alert", GREEN), ("start", BLUE)):
+        for tag, colour in (("warn", ORANGE), ("err", RED), ("alert", GREEN), ("fall", RED), ("start", BLUE)):
             self.txt.tag_config(tag, foreground=colour)
 
         def walk(widget):
@@ -416,6 +416,7 @@ class App:
         ttk.Checkbutton(bar, text="pause", variable=self.paused).pack(side="right")
         self.txt = ScrolledText(f, wrap="none", height=18, font="TkFixedFont", state="disabled")
         self.txt.pack(fill="both", expand=True, padx=6, pady=6)
+        self.txt.tag_config("fall", font=self.alert_font)
         self.txt.tag_config("alert", font=self.alert_font)          # use_theme() sets the colours
 
     def _build_settings(self, f):
@@ -623,7 +624,9 @@ class App:
         dot = "\u25cf" if s["running"] else "\u25cb"
         self.lbl_service.config(text=f"{dot} {state}{since}", foreground=GREEN if s["running"] else GREY)
         self.lbl_rule.config(text=(
-            f"{c['exchange'].capitalize()} {c['quote_asset']}  |  alert at +{c['alert_threshold_percent']:g}% "
+            f"{c['exchange'].capitalize()} {c['quote_asset']}  |  alert at "
+            # A device that still runs an older version sends no "rule".
+            f"{c.get('rule') or '+%g%%' % c['alert_threshold_percent']} "
             f"within {c['window_minutes']} min  |  one alert per coin per {c['min_alert_interval_seconds'] // 60} min"
             f"  |  min. volume {c['min_quote_volume_24h']:,.0f} {c['quote_asset']}/day"))
         parts = []
@@ -717,7 +720,8 @@ class App:
             follow = ignore = "This device runs an older version: update it first (install.py --update)."
         else:
             f = r["follow"]
-            follow = (f"Alerts for these coins start at +{f['threshold']:g}%, also in quiet markets.\n"
+            follow = (f"Alerts for these coins start at {f.get('text') or '+%g%%' % f['threshold']}, "
+                      "also in quiet markets.\n"
                       + ("The daily overview is off." if f["at"] == "off" else
                          f"A daily overview arrives in Telegram at {f['at']}.")
                       + " Change both in Settings.")
@@ -937,7 +941,7 @@ class App:
         self.txt.delete("1.0", "end")
         for line in r["text"].splitlines():
             tag = ("err" if " ERROR " in line else "warn" if " WARNING " in line
-                   else "alert" if " alert | " in line else "start" if "Scanner started" in line else "")
+                   else "fall" if " | Fall: " in line else "alert" if " alert | " in line else "start" if "Scanner started" in line else "")
             self.txt.insert("end", line + "\n", tag)
         self.txt.config(state="disabled")
         if at_bottom or self.txt.yview() == (0.0, 1.0):

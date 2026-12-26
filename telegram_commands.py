@@ -4,7 +4,8 @@ Control the scanner from Telegram.
     /status        is it working, and with which settings
     /off           pause alerts;  /off 10  pauses them for 10 minutes
     /on            alerts on again
-    /set 15        alert at a rise of 15%
+    /set 15        alert at a rise of 15%;  /set -10  at a fall of 10%
+    /alerts both   alert on rises, falls or both
     /follow BTC    alert sooner, and include it in the daily overview; /unfollow BTC
     /ignore BTC    no more alerts for it; /unignore BTC
     /lists         both lists
@@ -35,6 +36,9 @@ from trend import clean_coins
 LIST_VERBS = {"follow": ("follow", True), "unfollow": ("follow", False),
               "ignore": ("ignore", True), "unignore": ("ignore", False)}
 
+DIRECTIONS = {"rises": "rises", "rise": "rises", "up": "rises",
+              "falls": "falls", "fall": "falls", "down": "falls", "both": "both"}
+
 POLL_SECONDS = 25
 # Commands sent while the scanner was off are not carried out long afterwards.
 MAX_AGE_SECONDS = 300
@@ -43,7 +47,8 @@ MAX_PAUSE_MINUTES = 7 * 24 * 60
 HELP = ("/status - is it working, and with which settings\n"
         "/off - pause alerts (/off 10 = for 10 minutes)\n"
         "/on - alerts on again\n"
-        "/set 15 - alert at a rise of 15%\n"
+        "/set 15 - alert at a rise of 15% (/set -10 = at a fall of 10%)\n"
+        "/alerts both - alert on rises, falls or both\n"
         "/follow BTC, /unfollow BTC - alert sooner, and a daily overview\n"
         "/ignore BTC, /unignore BTC - no alerts for this coin\n"
         "/lists - the coins you follow and ignore\n"
@@ -158,6 +163,7 @@ class CommandListener(threading.Thread):
         command, args = words[0].split("@")[0].lower(), words[1:]
         action = {"/status": self.do_status, "/on": self.do_on,
                   "/off": self.do_off, "/set": self.do_set, "/lists": self.do_lists,
+                  "/alerts": self.do_alerts,
                   "/results": lambda args: self.scanner.results_text(),
                   **{f"/{verb}": (lambda a, v=verb: self.do_list(v, a)) for verb in LIST_VERBS}}.get(command)
         self.logger.info(f"Telegram command: {command if action else 'unknown or help'}")
@@ -211,7 +217,7 @@ class CommandListener(threading.Thread):
         if name == "ignore":
             return f"{names}: no more alerts. Undo with /unignore {coins[0]}"
         at = config["follow_summary_time"]
-        return (f"{names}: alerts from +{self.scanner.follow_threshold():g}%"
+        return (f"{names}: alerts from {self.scanner.follow_text()}"
                 + (f", and in the daily overview at {at}" if at != "off" else "")
                 + f". Undo with /unfollow {coins[0]}")
 
@@ -234,11 +240,21 @@ class CommandListener(threading.Thread):
 
     def do_set(self, args):
         config = self.scanner.config
-        now = f"{config['alert_threshold_percent']:g}%"
+        now = self.scanner.rule_text()
         value = _number(args[0]) if len(args) == 1 else None
         if value is None:
-            return f"The alert threshold is {now}. Change it with, for example, /set 15"
+            return f"Alerts now start at {now}. Change it with, for example, /set 15 or, for falls, /set -10"
         problem = self.scanner.set_threshold(value)
         if problem:
             return f"Not changed, still {now}: {problem}"
-        return f"Alerts now start at +{value:g}% within {config['window_minutes']} min (was {now})."
+        return f"Alerts now start at {self.scanner.rule_text()} within {config['window_minutes']} min (was {now})."
+
+    def do_alerts(self, args):
+        choice = DIRECTIONS.get(args[0].lower()) if len(args) == 1 else None
+        if not choice:
+            return (f"You get alerts at {self.scanner.rule_text()}. "
+                    "Change it with /alerts rises, /alerts falls or /alerts both")
+        problem = self.scanner.change_settings({"alert_on": choice})
+        if problem:
+            return f"Not changed: {problem}"
+        return f"Alerts now start at {self.scanner.rule_text()} within {self.scanner.config['window_minutes']} min."

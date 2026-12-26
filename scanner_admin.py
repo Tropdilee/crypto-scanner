@@ -283,13 +283,13 @@ def cmd_status():
     cfg = scanner_core.load_config()
     log = _log_file(cfg)
     return {"ok": True, "service": {**_service(), "paused": _paused(log)}, "host": _host(),
-            "config": {k: cfg[k] for k in ("exchange", "quote_asset", "window_minutes",
+            "config": {"rule": scanner_core.rule_text(cfg), **{k: cfg[k] for k in ("exchange", "quote_asset", "window_minutes",
                                            "alert_threshold_percent", "min_alert_interval_seconds",
-                                           "min_quote_volume_24h", "alert_label")},
+                                           "min_quote_volume_24h", "alert_label")}},
             "warmup": scanner_core.warmup_note(cfg),
             "lists": {"follow": cfg["follow"], "ignore": cfg["ignore"]},
             "follow": {"threshold": min(cfg["alert_threshold_percent"], cfg["follow_threshold_percent"]),
-                       "at": cfg["follow_summary_time"]},
+                       "text": scanner_core.follow_text(cfg), "at": cfg["follow_summary_time"]},
             "telegram": secrets_store.describe(), "log_file": log, "log_path": os.path.join(HERE, log)}
 
 
