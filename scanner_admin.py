@@ -349,19 +349,72 @@ def cmd_set_config():
             "restart_needed": restart, "rejected": rejected, "message": msg}
 
 
+def _ask(request):
+    import requests
+    url, params = request
+    r = requests.get(url, params=params, timeout=20)
+    r.raise_for_status()
+    return r.json()
+
+
 def _known_coins(cfg):
     """Coins traded on the exchange now, or None if it does not answer."""
-    import requests
     import scanner_core
     exchange = scanner_core.EXCHANGES[cfg["exchange"]]()
     try:
-        url, params = exchange.markets_request()
-        r = requests.get(url, params=params, timeout=10)
-        r.raise_for_status()
         return {scanner_core.base_coin(m, cfg["quote_asset"])
-                for m in exchange.parse_markets(r.json(), cfg["quote_asset"])}
+                for m in exchange.parse_markets(_ask(exchange.markets_request()), cfg["quote_asset"])}
     except Exception:
         return None
+
+
+def _rates(pairs, prices, old):
+    """
+    How much of each quote asset one `old` is worth, from the coins that trade against
+    both: {"BTC": 0.000012}. An asset without a coin in common is left out.
+    """
+    import statistics
+    by_quote = {}
+    for market, coin, quote in pairs:
+        if prices.get(market):
+            by_quote.setdefault(quote, {})[coin] = prices[market]
+    known, rates = by_quote.get(old, {}), {}
+    for quote, coins in by_quote.items():
+        ratios = [price / known[coin] for coin, price in coins.items() if coin in known]
+        # An asset that itself trades against the other one gives the rate directly.
+        if quote in known:
+            ratios = [1 / known[quote]]
+        elif old in coins:
+            ratios = [coins[old]]
+        if ratios:
+            rates[quote] = statistics.median(ratios)
+    return rates
+
+
+def cmd_markets():
+    """What you can choose from on an exchange; `quote` is the asset the volume is counted in now."""
+    import scanner_core
+    from trend import valid_coin
+    asked, cfg = _read_stdin_json(), scanner_core.load_config()
+    name = asked.get("exchange") or cfg["exchange"]
+    if name not in scanner_core.EXCHANGES:
+        return {"ok": False, "message": f"unknown exchange {name!r}"}
+    exchange = scanner_core.EXCHANGES[name]()
+    try:
+        pairs = exchange.parse_pairs(_ask(exchange.markets_request()))
+    except Exception:
+        return {"ok": False, "message": f"{name.capitalize()} did not answer"}
+    try:
+        rates = _rates(pairs, exchange.parse_prices(_ask(exchange.prices_request())),
+                       asked.get("quote") or cfg["quote_asset"])
+    except Exception:
+        rates = {}                      # the lists are useful without it
+    coins = {}
+    for _market, coin, quote in pairs:
+        if valid_coin(coin):
+            coins.setdefault(quote, set()).add(coin)
+    return {"ok": True, "exchange": name, "default": exchange.default_quote, "rates": rates,
+            "coins": {q: sorted(c) for q, c in coins.items()}}
 
 
 def cmd_edit_list():
@@ -534,7 +587,7 @@ def _do_recorded(action):
 
 
 COMMANDS = {"status": cmd_status, "get-config": cmd_get_config, "set-config": cmd_set_config,
-            "edit-list": cmd_edit_list,
+            "edit-list": cmd_edit_list, "markets": cmd_markets,
             "set-telegram": cmd_set_telegram, "encrypt-existing": cmd_encrypt_existing,
             "test-telegram": cmd_test_telegram,
             "start": lambda: _do_recorded("start"), "stop": lambda: _do_recorded("stop"),

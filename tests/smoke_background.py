@@ -78,6 +78,37 @@ def check_window():
             time.sleep(0.05)
         assert shown_coins(name) == ["BTC"], (name, app.lbl_msg.cget("text"))
     assert shown_coins("follow") == [], "ignoring a followed coin must take it off the follow list"
+    # Search instead of typing the whole name: BT leaves BTC out, because it is on the list already.
+    def until(ready, seconds=60):
+        end = time.time() + seconds
+        while time.time() < end and not ready():
+            root.update()
+            time.sleep(0.05)
+        assert ready(), (app.lbl_msg.cget("text"), app.coin_info["follow"].cget("text"))
+
+    app.tabs.select(3)
+    until(lambda: app.coin_box["follow"].size() > 100)
+    app.list_entry["follow"].set("et")
+    offered = app.coin_box["follow"].get(0, "end")
+    assert "ETH" in offered and all("ET" in c for c in offered) and offered[0].startswith("ET"), offered
+    app.coin_box["follow"].selection_set(offered.index("ETH"))
+    app.add_coins("follow")
+    until(lambda: shown_coins("follow") == ["ETH"])
+    until(lambda: "ETH" not in app.coin_box["follow"].get(0, "end"))
+    # Settings: the quote assets come from the exchange, and the volume follows the choice.
+    app.tabs.select(1)
+    combos = lambda: [w for w in app.form_frame.winfo_children() if w.winfo_class() == "TCombobox"]
+    until(lambda: app.form and "USDC" in combos()[1].cget("values"))
+    field = lambda key: app.form[key][1]
+    assert field("quote_asset").get() == "EUR" and field("min_quote_volume_24h").get() == "100000.0"
+    assert str(combos()[1].cget("state")) == "readonly"
+    field("quote_asset").set("USDC")
+    combos()[1].event_generate("<<ComboboxSelected>>")
+    until(lambda: field("min_quote_volume_24h").get() != "100000.0")
+    assert 80_000 < float(field("min_quote_volume_24h").get()) < 200_000, field("min_quote_volume_24h").get()
+    field("quote_asset").set("EUR")
+    combos()[1].event_generate("<<ComboboxSelected>>")
+    until(lambda: field("min_quote_volume_24h").get() == "100000.0")
     # The View menu: every combination, remembered for next time, and back again.
     size = lambda: abs(app.fonts[0].cget("size"))
     normal, grey, message = size(), G.GREY, str(app.lbl_host.cget("foreground"))

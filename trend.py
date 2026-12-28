@@ -32,6 +32,10 @@ def base_coin(symbol, quote):
     return symbol
 
 
+def valid_coin(name):
+    return bool(_COIN.match(str(name)))
+
+
 def clean_coins(value, quote=""):
     """-> (sorted unique coins, entries that are not a coin name)"""
     if isinstance(value, str):

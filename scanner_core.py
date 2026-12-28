@@ -211,9 +211,21 @@ class ExchangeAdapter:
         """(url, params) for the call that lists tradable markets."""
         raise NotImplementedError
 
+    def parse_pairs(self, payload):
+        """-> [(market identifier, coin, quote asset)] for everything that trades now."""
+        raise NotImplementedError
+
     def parse_markets(self, payload, quote_asset):
         """-> set of market identifiers to track."""
+        return {market for market, _coin, quote in self.parse_pairs(payload) if quote == quote_asset}
+
+    def prices_request(self):
+        """(url, params) for the last price of every market."""
         raise NotImplementedError
+
+    def parse_prices(self, payload):
+        """-> {market identifier: price}"""
+        return {p.get("market") or p.get("symbol"): float(p["price"]) for p in payload if p.get("price")}
 
     def daily_candles_request(self, symbol, days):
         """(url, params) for one candle per day, today's included."""
@@ -249,8 +261,12 @@ class BinanceAdapter(ExchangeAdapter):
     ws_url = "wss://stream.binance.com:9443/ws/!miniTicker@arr"
 
     def markets_request(self):
+        # Without the permission sets the answer is less than half as large, which matters on a Pi.
         return f"{self.rest_url}/api/v3/exchangeInfo", {
-            "permissions": "SPOT", "symbolStatus": "TRADING"}
+            "permissions": "SPOT", "symbolStatus": "TRADING", "showPermissionSets": "false"}
+
+    def prices_request(self):
+        return f"{self.rest_url}/api/v3/ticker/price", None
 
     def daily_candles_request(self, symbol, days):
         return f"{self.rest_url}/api/v3/klines", {"symbol": symbol, "interval": "1d", "limit": days}
@@ -259,14 +275,10 @@ class BinanceAdapter(ExchangeAdapter):
         return f"{self.rest_url}/api/v3/klines", {"symbol": symbol, "interval": interval, "limit": 1000,
                                                   "startTime": start_ms, "endTime": end_ms}
 
-    def parse_markets(self, payload, quote_asset):
-        return {
-            item["symbol"]
-            for item in payload.get("symbols", [])
-            if item.get("quoteAsset") == quote_asset
-            and item.get("status") == "TRADING"
-            and item.get("isSpotTradingAllowed")
-        }
+    def parse_pairs(self, payload):
+        return [(item["symbol"], item.get("baseAsset"), item.get("quoteAsset"))
+                for item in payload.get("symbols", [])
+                if item.get("status") == "TRADING" and item.get("isSpotTradingAllowed")]
 
     def parse_ticks(self, data):
         if isinstance(data, dict):
@@ -297,6 +309,9 @@ class BitvavoAdapter(ExchangeAdapter):
     def markets_request(self):
         return f"{self.rest_url}/markets", None
 
+    def prices_request(self):
+        return f"{self.rest_url}/ticker/price", None
+
     def daily_candles_request(self, symbol, days):
         return f"{self.rest_url}/{symbol}/candles", {"interval": "1d", "limit": days}
 
@@ -304,14 +319,9 @@ class BitvavoAdapter(ExchangeAdapter):
         return f"{self.rest_url}/{symbol}/candles", {"interval": interval, "limit": 1000,
                                                      "start": start_ms, "end": end_ms}
 
-    def parse_markets(self, payload, quote_asset):
-        return {
-            item["market"]
-            for item in payload
-            if isinstance(item, dict)
-            and item.get("quote") == quote_asset
-            and item.get("status") == "trading"
-        }
+    def parse_pairs(self, payload):
+        return [(item["market"], item.get("base"), item.get("quote")) for item in payload
+                if isinstance(item, dict) and item.get("status") == "trading"]
 
     def subscribe_payload(self, symbols):
         return {"action": "subscribe",

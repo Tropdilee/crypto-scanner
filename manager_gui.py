@@ -191,6 +191,8 @@ class App:
         self._last_poll = 0.0
         self.form = {}                                     # settings widgets
         self.form_config = {}
+        self.markets = {}                                  # what each device can choose from
+        self.choice = {}                                   # list tab -> the coins it can add
 
         root.title("Crypto Scanner Manager")
         root.geometry("1000x820")
@@ -335,7 +337,7 @@ class App:
         self.txt.config(insertbackground=c["fg"], **plain)
         self.txt.vbar.config(background=c["button"], activebackground=c["hover"], troughcolor=c["tab"],
                              highlightthickness=0, relief="flat", borderwidth=1)
-        for box in self.list_box.values():
+        for box in (*self.list_box.values(), *self.coin_box.values()):
             box.config(**plain)
         for m in self.menus:
             m.config(relief="flat", background=c["bg"], foreground=c["fg"], activebackground=c["select"],
@@ -384,6 +386,7 @@ class App:
         self._build_settings(ttk.Frame(self.tabs))
         self._build_telegram(ttk.Frame(self.tabs))
         self.list_box, self.list_entry, self.list_info = {}, {}, {}
+        self.coin_box, self.coin_info = {}, {}
         self._build_list(ttk.Frame(self.tabs), "follow", "Follow")
         self._build_list(ttk.Frame(self.tabs), "ignore", "Ignore")
         self.tabs.bind("<<NotebookTabChanged>>", self.on_tab)
@@ -471,23 +474,40 @@ class App:
         self.tabs.add(f, text=title)
         self.list_info[name] = ttk.Label(f, text="", foreground=GREY, justify="left")
         self.list_info[name].pack(anchor="w", padx=8, pady=(10, 6))
-        row = ttk.Frame(f)
-        row.pack(fill="x", padx=8)
-        ttk.Label(row, text="Coin, for example BTC").pack(side="left")
+        both = ttk.Frame(f)
+        both.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        both.columnconfigure((0, 1), weight=1, uniform="lists")
+        both.rowconfigure(2, weight=1)
+
+        # Left: search the exchange's coins and add them. Right: the coins on this list.
+        ttk.Label(both, text="Search a coin, for example BTC").grid(row=0, column=0, sticky="w")
+        row = ttk.Frame(both)
+        row.grid(row=1, column=0, sticky="ew", pady=4, padx=(0, 8))
         self.list_entry[name] = tk.StringVar()
         entry = ttk.Entry(row, textvariable=self.list_entry[name], width=18)
-        entry.pack(side="left", padx=6)
+        entry.pack(side="left", fill="x", expand=True)
+        ttk.Button(row, text="Add", command=lambda: self.add_coins(name)).pack(side="left", padx=(6, 0))
+        self.coin_info[name] = ttk.Label(both, text="", foreground=GREY)
+        self.coin_info[name].grid(row=3, column=0, sticky="w")
+        ttk.Label(both, text=f"Coins you {name}").grid(row=0, column=1, sticky="w")
+        ttk.Button(both, text="Remove selected", command=lambda: self.remove_coins(name)
+                   ).grid(row=1, column=1, sticky="w", pady=4)
+        for column, boxes in ((0, self.coin_box), (1, self.list_box)):
+            frame = ttk.Frame(both)
+            frame.grid(row=2, column=column, sticky="nsew", padx=(0, 8) if column == 0 else 0)
+            # exportselection: otherwise selecting in one list clears the other.
+            box = tk.Listbox(frame, selectmode="extended", activestyle="none", font="TkFixedFont",
+                             exportselection=False)
+            bar = ttk.Scrollbar(frame, orient="vertical", command=box.yview)
+            box.configure(yscrollcommand=bar.set)
+            box.pack(side="left", fill="both", expand=True)
+            bar.pack(side="right", fill="y")
+            boxes[name] = box
+        self.list_entry[name].trace_add("write", lambda *_: self.show_choice(name))
         entry.bind("<Return>", lambda e: self.add_coins(name))
-        ttk.Button(row, text="Add", command=lambda: self.add_coins(name)).pack(side="left")
-        ttk.Button(row, text="Remove selected", command=lambda: self.remove_coins(name)).pack(side="right")
-        frame = ttk.Frame(f)
-        frame.pack(fill="both", expand=True, padx=8, pady=8)
-        box = tk.Listbox(frame, selectmode="extended", activestyle="none", font="TkFixedFont")
-        bar = ttk.Scrollbar(frame, orient="vertical", command=box.yview)
-        box.configure(yscrollcommand=bar.set)
-        box.pack(side="left", fill="both", expand=True)
-        bar.pack(side="right", fill="y")
-        self.list_box[name] = box
+        entry.bind("<Down>", lambda e: self._into_choice(name))
+        self.coin_box[name].bind("<Double-Button-1>", lambda e: self.add_coins(name))
+        self.coin_box[name].bind("<Return>", lambda e: self.add_coins(name))
 
     # ----------------------------------------------------------- plumbing
 
@@ -728,11 +748,77 @@ class App:
             ignore = "These coins never give an alert."
         self.list_info["follow"].config(text=follow)
         self.list_info["ignore"].config(text=ignore)
+        if self.tabs.index(self.tabs.select()) in (3, 4):
+            self.load_choice()
+
+    def load_markets(self, exchange, quote, done):
+        """
+        What the exchange offers, asked by the device itself and remembered for an hour.
+        `done` also gets the answer when it failed, and nothing if another device was chosen.
+        """
+        t = self.target()
+        if not t:
+            return
+        key = (t.key, exchange, quote)
+        known = self.markets.get(key)
+        if known and time.time() - known[0] < 3600:
+            return done(known[1])
+
+        def got(r):
+            if r.get("ok"):
+                self.markets[key] = (time.time(), r)
+            if self.target() is t:
+                done(r)
+
+        self._bg(lambda: t.admin("markets", {"exchange": exchange, "quote": quote}), got)
+
+    def load_choice(self):
+        c = (self.state.get(self.v_manage.get()) or {}).get("config")
+        if not c:
+            self.choice = {}
+            return [self.show_choice(name) for name in self.coin_box]
+        exchange, quote = c["exchange"], c["quote_asset"]
+
+        def got(r):
+            coins = r["coins"].get(quote, []) if r.get("ok") else []
+            self.choice = {"coins": coins, "on": f"{quote} on {exchange.capitalize()}"}
+            for name in self.coin_box:
+                self.show_choice(name)
+
+        self.load_markets(exchange, quote, got)
+
+    def show_choice(self, name):
+        """The coins that match what is typed, best matches first, without those already listed."""
+        coins, box, info = self.choice.get("coins", []), self.coin_box[name], self.coin_info[name]
+        typed = self.list_entry[name].get().upper().replace(",", " ").split()
+        search = typed[-1].split("-")[0] if typed else ""
+        there = set(self.list_box[name].get(0, "end"))
+        found = [c for c in coins if search in c and c not in there]
+        found.sort(key=lambda c: (c != search, not c.startswith(search), c))
+        if list(box.get(0, "end")) != found:            # keep the selection when nothing changed
+            box.delete(0, "end")
+            box.insert("end", *found)
+        info.config(text="No list of coins available: type the name and click Add." if not coins else
+                    f"{len(found)} of {len(coins)} coins in {self.choice['on']}. Double-click adds one.")
+
+    def _into_choice(self, name):
+        box = self.coin_box[name]
+        if box.size():
+            box.focus_set()
+            box.selection_clear(0, "end")
+            box.selection_set(0)
+            box.activate(0)
 
     def add_coins(self, name):
-        coins = self.list_entry[name].get().replace(",", " ").split()
+        box = self.coin_box[name]
+        coins = [box.get(i) for i in box.curselection()]
         if not coins:
-            return self.say("Type a coin first, for example BTC.", ok=False)
+            coins = self.list_entry[name].get().replace(",", " ").split()
+        if not coins:
+            return self.say("Choose a coin in the list first, or type its name.", ok=False)
+            whole = coins[0].upper().split("-")[0] in self.choice.get("coins", []) if coins else True
+            if len(coins) == 1 and box.size() == 1 and not whole:
+                coins = [box.get(0)]                    # typed far enough to leave one coin
         self._edit_list(name, {"list": name, "add": coins})
 
     def remove_coins(self, name):
@@ -752,6 +838,7 @@ class App:
             self.say(r.get("message", ""), ok=r.get("ok", False))
             if r.get("ok"):
                 if "add" in payload:
+                    self.coin_box[name].selection_clear(0, "end")
                     self.list_entry[name].set("")
                 if self.state.get(t.key):
                     self.state[t.key]["lists"] = r["lists"]
@@ -766,6 +853,7 @@ class App:
         if tab == 1 and not self.form_config:
             self.load_settings_form()
         elif tab in (3, 4):
+            self._render_lists()
             self.refresh_all(quiet=True)        # the lists can also change from Telegram
 
     def load_settings_form(self):
@@ -784,6 +872,7 @@ class App:
             return
         self.form_config = r["config"]
         bounds, choices = r["bounds"], r["choices"]
+        boxes, hints = {}, {}
         self.lbl_settings.config(text=f"Settings on {self.target().label}. Changes apply after a restart.",
                                  foreground=GREY)
         for i, (key, prompt, kind) in enumerate(r["fields"]):
@@ -793,17 +882,81 @@ class App:
             if kind == "bool":
                 var = tk.BooleanVar(value=bool(value))
                 ttk.Checkbutton(self.form_frame, variable=var).grid(row=i, column=1, sticky="w")
-            elif kind == "choice":
+            elif kind == "choice" or key == "quote_asset":
                 var = tk.StringVar(value=str(value))
-                ttk.Combobox(self.form_frame, textvariable=var, values=choices.get(key, []),
-                             state="readonly", width=12).grid(row=i, column=1, sticky="w")
+                # The quote assets come from the exchange; until then, and without it, you can type.
+                box = ttk.Combobox(self.form_frame, textvariable=var, values=choices.get(key, []),
+                                   state="readonly" if kind == "choice" else "normal", width=12)
+                box.grid(row=i, column=1, sticky="w")
+                for wheel in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                    box.bind(wheel, self._scroll_form)
+                boxes[key] = box
             else:
                 var = tk.StringVar(value="" if value is None else str(value))
                 ttk.Entry(self.form_frame, textvariable=var, width=14).grid(row=i, column=1, sticky="w")
             fmt = lambda v: f"{v:,.0f}" if abs(v) >= 1000 else f"{v:g}"
             hint = f"{fmt(bounds[key][0])} - {fmt(bounds[key][1])}" if key in bounds else ""
-            ttk.Label(self.form_frame, text=hint, foreground=GREY).grid(row=i, column=2, sticky="w", padx=8)
+            hints[key] = ttk.Label(self.form_frame, text=hint, foreground=GREY)
+            hints[key].grid(row=i, column=2, sticky="w", padx=8)
             self.form[key] = (kind, var)
+        if "quote_asset" in boxes:
+            self._link_quote(boxes, hints)
+
+    def _scroll_form(self, event):
+        """Scrolling past a drop-down must not change the setting in it."""
+        up = event.num == 4 or getattr(event, "delta", 0) > 0
+        self.canvas.yview_scroll(-2 if up else 2, "units")
+        return "break"
+
+    def _link_quote(self, boxes, hints):
+        """The quote assets follow the exchange, and the minimum volume follows the quote asset."""
+        saved, form = self.form_config, self.form
+        exchange, quote = form["exchange"][1], form["quote_asset"][1]
+        volume, box, hint = form["min_quote_volume_24h"][1], boxes["quote_asset"], hints["quote_asset"]
+        answer, last = {}, {"volume": volume.get()}
+
+        def show(_event=None):
+            coins = answer.get("coins", {})
+            if not coins:
+                return
+            n = len(coins.get(quote.get(), []))
+            hint.config(text=f"{n} coins on {exchange.get().capitalize()}" + (", very few" if n < 25 else ""),
+                        foreground=ORANGE if n < 25 else GREY)
+            text = f"counted in {quote.get()}"
+            if volume.get() == last["volume"]:          # leave your own number alone
+                same = (exchange.get(), quote.get()) == (saved["exchange"], saved["quote_asset"])
+                rate = 1 if quote.get() == saved["quote_asset"] else answer["rates"].get(quote.get())
+                amount = saved["min_quote_volume_24h"] * (rate or 1)
+                volume.set(str(amount if same or rate == 1 else float(f"{amount:.2g}")))
+                last["volume"] = volume.get()
+                if not rate:
+                    text += ": check this number"
+                elif not same and rate != 1:
+                    text += f", about the same as {saved['min_quote_volume_24h']:,.0f} {saved['quote_asset']}"
+            hints["min_quote_volume_24h"].config(text=text)
+
+        def load(_event=None):
+            chosen = exchange.get()
+            hint.config(text="loading the list...", foreground=GREY)
+            box.config(state="normal")
+
+            def got(r):
+                if not box.winfo_exists() or exchange.get() != chosen:
+                    return                              # the form was rebuilt or changed meanwhile
+                answer.clear()
+                if not r.get("ok"):
+                    return hint.config(text="no list available, type it", foreground=ORANGE)
+                answer.update(r)
+                box.config(values=sorted(r["coins"], key=lambda q: (-len(r["coins"][q]), q)), state="readonly")
+                if chosen != saved["exchange"] or quote.get() not in r["coins"]:
+                    quote.set(saved["quote_asset"] if chosen == saved["exchange"] else r["default"])
+                show()
+
+            self.load_markets(chosen, saved["quote_asset"], got)
+
+        boxes["exchange"].bind("<<ComboboxSelected>>", load)
+        box.bind("<<ComboboxSelected>>", show)
+        load()
 
     def save_settings_form(self):
         t = self.target()

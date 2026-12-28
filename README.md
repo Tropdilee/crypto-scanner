@@ -180,7 +180,10 @@ the time of the alert. `/results` in Telegram, or `./venv/bin/python results.py`
 - **Telegram**: new details are encrypted on the device they are for. For a remote
   device they travel over SSH on stdin, never on a command line. Only the last 4
   characters are ever shown.
-- **Follow** and **Ignore**: see, add and remove coins on each list.
+  The quote assets to choose from come from the exchange itself. The minimum volume is counted
+  in the quote asset, so choosing another one converts it (100,000 EUR is about 2 BTC).
+- **Follow** and **Ignore**: search the coins of your exchange, and add or remove them on each
+  list. If the exchange does not answer you can still type a name.
 - **View** menu: light or dark, and larger text. The window remembers it. **Help** menu: this
   guide, donations, and the version.
 

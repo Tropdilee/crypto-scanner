@@ -390,6 +390,44 @@ def _import_admin():
     return scanner_admin
 
 
+def test_markets():
+    """The choices in the manager window, from the exchange's own answer."""
+    A = _import_admin()
+    markets = [{"market": f"{c}-{q}", "base": c, "quote": q, "status": s} for c, q, s in (
+        ("BTC", "EUR", "trading"), ("ETH", "EUR", "trading"), ("OLD", "EUR", "halted"),
+        ("ETH", "BTC", "trading"), ("BTC", "USDC", "trading"), ("X Y", "EUR", "trading"))]
+    prices = [{"market": m, "price": p} for m, p in (
+        ("BTC-EUR", "50000"), ("ETH-EUR", "2500"), ("ETH-BTC", "0.05"), ("BTC-USDC", "60000"), ("GONE-EUR", None))]
+    answers = {"/markets": markets, "/ticker/price": prices}
+    real, asked = (A._ask, A._read_stdin_json), {}
+
+    def ask(request):
+        answer = answers["/" + request[0].split("/v2/")[1]]
+        if answer is None:
+            raise OSError("down")
+        return answer
+
+    A._ask, A._read_stdin_json = ask, lambda: asked
+    try:
+        r = A.cmd_markets()
+        assert r["ok"] and r["default"] == "EUR", r
+        assert r["coins"] == {"EUR": ["BTC", "ETH"], "BTC": ["ETH"], "USDC": ["BTC"]}, r["coins"]
+        assert {q: round(v, 6) for q, v in r["rates"].items()} == {"EUR": 1.0, "BTC": 0.00002, "USDC": 1.2}, r["rates"]
+        answers["/ticker/price"] = None
+        assert A.cmd_markets()["rates"] == {} and A.cmd_markets()["coins"]["EUR"] == ["BTC", "ETH"]
+        answers["/markets"] = None
+        assert not A.cmd_markets()["ok"] and A._known_coins(C.sanitize_config({})) is None
+        asked["exchange"] = "nope"
+        assert "unknown exchange" in A.cmd_markets()["message"]
+    finally:
+        A._ask, A._read_stdin_json = real
+    info = {"symbols": [{"symbol": "ETHBTC", "baseAsset": "ETH", "quoteAsset": "BTC", "status": s,
+                         "isSpotTradingAllowed": a} for s, a in (("TRADING", True), ("BREAK", True), ("TRADING", False))]}
+    assert C.BinanceAdapter().parse_pairs(info) == [("ETHBTC", "ETH", "BTC")]
+    assert C.BinanceAdapter().parse_markets(info, "BTC") == {"ETHBTC"} and not C.BinanceAdapter().parse_markets(info, "EUR")
+    ok("markets: quote assets and coins to choose from, with the volume converted")
+
+
 def test_login_entry_missing():
     A = _import_admin()
     folder = _admin_copy("admin-history")
