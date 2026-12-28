@@ -78,6 +78,14 @@ def save_settings(s):
         json.dump(s, f, indent=2)
 
 
+def no_list_reason(answer):
+    """Why a device gave no list of markets. An older version does not know the question."""
+    message = answer.get("message") or "no answer"
+    if message.startswith("usage:"):
+        return "this device runs an older version, update it (install.py --update)"
+    return message
+
+
 def _parse(lines):
     lines = [l for l in (lines or "").splitlines() if l.strip()]
     try:
@@ -781,7 +789,7 @@ class App:
 
         def got(r):
             coins = r["coins"].get(quote, []) if r.get("ok") else []
-            self.choice = {"coins": coins, "on": f"{quote} on {exchange.capitalize()}"}
+            self.choice = {"coins": coins, "why": "" if r.get("ok") else no_list_reason(r), "on": f"{quote} on {exchange.capitalize()}"}
             for name in self.coin_box:
                 self.show_choice(name)
 
@@ -798,7 +806,8 @@ class App:
         if list(box.get(0, "end")) != found:            # keep the selection when nothing changed
             box.delete(0, "end")
             box.insert("end", *found)
-        info.config(text="No list of coins available: type the name and click Add." if not coins else
+        why = self.choice.get("why")
+        info.config(text=("Type the name and click Add" + (f":\n{why}." if why else ".")) if not coins else
                     f"{len(found)} of {len(coins)} coins in {self.choice['on']}. Double-click adds one.")
 
     def _into_choice(self, name):
@@ -945,7 +954,7 @@ class App:
                     return                              # the form was rebuilt or changed meanwhile
                 answer.clear()
                 if not r.get("ok"):
-                    return hint.config(text="no list available, type it", foreground=ORANGE)
+                    return hint.config(text=f"Type it: {no_list_reason(r)}", foreground=ORANGE)
                 answer.update(r)
                 box.config(values=sorted(r["coins"], key=lambda q: (-len(r["coins"][q]), q)), state="readonly")
                 if chosen != saved["exchange"] or quote.get() not in r["coins"]:

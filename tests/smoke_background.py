@@ -109,6 +109,18 @@ def check_window():
     field("quote_asset").set("EUR")
     combos()[1].event_generate("<<ComboboxSelected>>")
     until(lambda: field("min_quote_volume_24h").get() == "100000.0")
+    # A device without the list says why, and typing still works.
+    app.markets.clear()
+    app.local.admin, real_admin = (lambda action, payload=None, timeout=90: {
+        "ok": False, "message": "usage: scanner_admin.py"} if action == "markets" else real_admin(action, payload, timeout)
+    ), app.local.admin
+    app.load_settings_form()
+    until(lambda: any("older version" in str(w.cget("text")) for w in app.form_frame.winfo_children()
+                      if w.winfo_class() == "TLabel"))
+    assert str(combos()[1].cget("state")) == "normal"
+    app.tabs.select(3)
+    until(lambda: "older version" in app.coin_info["follow"].cget("text"))
+    del app.local.admin
     # The View menu: every combination, remembered for next time, and back again.
     size = lambda: abs(app.fonts[0].cget("size"))
     normal, grey, message = size(), G.GREY, str(app.lbl_host.cget("foreground"))
